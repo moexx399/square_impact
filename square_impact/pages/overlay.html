@@ -1,0 +1,131 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Omni shot overlay</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  #wrap { position: relative; opacity: 0; transform: translateY(12px);
+          transition: opacity var(--fade), transform var(--fade); }
+  #wrap.on { opacity: 1; transform: none; }
+  canvas { display: block; width: 100vw; height: auto; }
+  #info { font: 600 2.2vw system-ui, sans-serif; color: #fff; text-shadow: 0 1px 4px #000;
+          padding: .4em .6em; position: absolute; left: 0; bottom: 0; }
+  #pp { font: 700 2.4vw system-ui, sans-serif; color: #fff; text-shadow: 0 1px 4px #000;
+        padding: .4em .6em; position: absolute; left: 0; top: 0; }
+  #pp:empty, #res:empty { display: none; }
+  #res { position: fixed; right: .6em; top: .5em; font: 700 2.4vw system-ui, sans-serif; color: #fff;
+         background: rgba(0, 0, 0, .55); border-radius: .4em; padding: .3em .7em; opacity: 0;
+         transition: opacity var(--fade); }
+  #res.on { opacity: 1; }
+</style></head>
+<body><div id="wrap"><canvas id="c"></canvas><div id="pp"></div><div id="info"></div></div>
+<div id="res"></div>
+<script>
+// Options (defaults from the settings page / square_impact.json; a URL parameter
+// overrides): fps (launch-camera playback speed), fps2 (spin-camera close-up),
+// hold (ms to freeze on the impact frame; 0 = no freeze), loops, gap (ms between
+// loops), fade (ms), gain (brightness multiplier), info=1 (show sqocam's numbers),
+// pp_card=1 (Pureplay mode: who, hole, shot, club), pp_result (ms to show the
+// shot's result once Pureplay has it; 0 = never)
+const P = new URLSearchParams(location.search);
+const CFG = __CONFIG__;
+const opt = k => P.has(k) ? P.get(k) : String(CFG[k]);
+const FPS = +opt('fps') || 30, FPS2 = +opt('fps2') || 10, LOOPS = +opt('loops') || 2,
+      GAP = +opt('gap') || 0, FADE = +opt('fade') || 0, GAIN = +opt('gain') || 1,
+      INFO = ['1', 'true'].includes(opt('info')), HOLD = +opt('hold') || 0,
+      PP = ['1', 'true'].includes(opt('pp_card')), RESULT_MS = +opt('pp_result') || 0;
+const ppEl = document.getElementById('pp'), resEl = document.getElementById('res');
+let shownName = null, resTimer = null, resShown = '';
+function card(name, c) {          // the Pureplay card of shot `name` (null: not matched)
+  if (name !== shownName) return;   // only the shot that's playing, or played last
+  ppEl.textContent = PP && c ? c.title : '';
+  if (!PP || !RESULT_MS || !c || !c.result || c.result === resShown) return;
+  resShown = resEl.textContent = c.result;
+  resEl.classList.add('on');
+  clearTimeout(resTimer);
+  resTimer = setTimeout(() => resEl.classList.remove('on'), RESULT_MS);
+}
+const QUIET_MS = 15000;   // no event or ping for this long (pings come every 5 s): reconnect
+document.documentElement.style.setProperty('--fade', FADE + 'ms');
+const wrap = document.getElementById('wrap'), cv = document.getElementById('c'),
+      ctx = cv.getContext('2d'), infoEl = document.getElementById('info');
+const lut = new Uint32Array(256);
+for (let i = 0; i < 256; i++) { const v = Math.min(255, Math.round(i * GAIN));
+  lut[i] = 0xff000000 | (v << 16) | (v << 8) | v; }
+let token = 0;
+
+async function show(s) {
+  const my = ++token;
+  let buf;
+  try {
+    const r = await fetch('/shot/' + s.id + '.bin', { cache: 'no-store' });
+    if (!r.ok) return;                           // replaced by a newer shot already
+    buf = new Uint8Array(await r.arrayBuffer());
+  } catch (err) { return; }                      // square_impact went away; the next shot will play
+  if (my !== token) return;                      // a newer shot arrived meanwhile
+  // One timeline over all segments: the launch camera's swing, then the spin
+  // camera's close-up (each with its own size and playback speed).
+  const tl = []; let off = 0, t = 0;
+  for (const g of s.segments) {
+    const ms = 1000 / (g.board === 'r2' ? FPS2 : FPS);
+    for (let f = 0; f < g.n; f++) {
+      tl.push({ g, o: off + f * g.w * g.h, start: t });
+      t += ms + (f === g.impact ? HOLD : 0);    // snapshot: freeze on the moment of impact
+    }
+    off += g.n * g.w * g.h;
+  }
+  const loopMs = t + GAP;
+  let img = null, px = null;
+  const draw = e => {
+    if (cv.width !== e.g.w || cv.height !== e.g.h || !img) {
+      cv.width = e.g.w; cv.height = e.g.h;
+      img = ctx.createImageData(e.g.w, e.g.h); px = new Uint32Array(img.data.buffer);
+    }
+    const size = e.g.w * e.g.h;
+    for (let i = 0; i < size; i++) px[i] = lut[buf[e.o + i]];
+    ctx.putImageData(img, 0, 0);
+  };
+  draw(tl[0]);
+  infoEl.textContent = INFO ? (s.info || '') : '';
+  shownName = s.name; resShown = ''; resEl.classList.remove('on');
+  card(s.name, s.pureplay);
+  wrap.classList.add('on');
+  // Timer-driven from wall-clock time (not requestAnimationFrame, which stalls
+  // when the page isn't being painted), so the hide always happens on schedule.
+  const t0 = performance.now() + FADE;           // start playing once faded in
+  let last = null;
+  const tick = setInterval(() => {
+    if (my !== token) return clearInterval(tick);
+    const el = Math.max(0, performance.now() - t0), loop = Math.floor(el / loopMs);
+    if (loop >= LOOPS) { clearInterval(tick); wrap.classList.remove('on'); return; }
+    const lt = el - loop * loopMs;
+    let e = tl[0];
+    for (const x of tl) { if (x.start <= lt) e = x; else break; }
+    if (e !== last) { draw(e); last = e; }
+  }, 8);
+}
+
+// New shots arrive over server-sent events. The browser reconnects by itself
+// after most drops, but not all (an error reply while square_impact restarts
+// closes the stream for good, and a stalled connection never errors), so a
+// watchdog reopens it when it's closed or has gone quiet: the server sends a
+// ping every few seconds.
+let es = null, heard = 0;
+function connect() {
+  if (es) es.close();
+  heard = performance.now();
+  es = new EventSource('/events');
+  es.onopen = () => { heard = performance.now(); };
+  es.addEventListener('ping', () => { heard = performance.now(); });
+  es.addEventListener('config', () => location.reload());   // settings saved: pick them up
+  es.addEventListener('pureplay', e => {                    // the shot's result arrived from Pureplay
+    heard = performance.now();
+    const d = JSON.parse(e.data);
+    card(d.name, d.pureplay);
+  });
+  es.onmessage = e => { heard = performance.now(); show(JSON.parse(e.data)); };
+}
+connect();
+setInterval(() => {
+  if (es.readyState === EventSource.CLOSED || performance.now() - heard > QUIET_MS) connect();
+}, 2000);
+</script></body></html>

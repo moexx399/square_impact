@@ -33,7 +33,7 @@ newlines:
 envPrefix: CHANGIE_
 # `changie batch` stamps the new version into these files.
 replacements:
-  - path: square_impact.py
+  - path: square_impact/__init__.py
     find: '^VERSION\s*=\s*".*"'
     replace: 'VERSION = "{{.VersionNoPrefix}}"'
   - path: pyproject.toml

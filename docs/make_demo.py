@@ -14,7 +14,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import square_impact as si  # noqa: E402
+from square_impact import imaging, settings  # noqa: E402
 
 LEVELS = 64   # grey levels kept: plenty for the eye, and far smaller than 256 (the grain compresses badly)
 
@@ -83,13 +83,13 @@ def main():
     ap.add_argument("shot", help="a saved shot folder (shots/YYYYMMDD_HHMMSS_shot_r1)")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo.gif"))
     a = ap.parse_args()
-    si.load_settings({})   # the defaults, not anyone's square_impact.json
-    segs = si.display_segments(a.shot)
+    settings.load_settings({})   # the defaults, not anyone's square_impact.json
+    segs = imaging.display_segments(a.shot)
     seg = segs[0]          # the launch camera's swing
-    frame_cs = round(100 / si.setting("fps"))
-    delays = [frame_cs + (si.setting("hold") // 10 if i == seg["impact"] else 0)
+    frame_cs = round(100 / settings.setting("fps"))
+    delays = [frame_cs + (settings.setting("hold") // 10 if i == seg["impact"] else 0)
               for i in range(len(seg["frames"]))]
-    delays[-1] += si.setting("gap") // 10
+    delays[-1] += settings.setting("gap") // 10
     write_gif(a.out, seg["w"], seg["h"], seg["frames"], delays)
     print(f"wrote {a.out}: {seg['w']}x{seg['h']}, {len(seg['frames'])} frames, "
           f"{os.path.getsize(a.out) / 1e6:.1f} MB")

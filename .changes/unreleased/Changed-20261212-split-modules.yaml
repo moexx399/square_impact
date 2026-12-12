@@ -1,0 +1,3 @@
+kind: Changed
+body: 'Source code: square_impact is now a package of modules (device, capture, imaging, viewer, web, pureplay, settings, cli, ...) with the overlay and settings pages as HTML files. python square_impact.py still works, as does python -m square_impact; the executables are unchanged'
+time: 2026-12-12T00:00:00.000000-06:00
