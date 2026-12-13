@@ -60,8 +60,8 @@ rule below.
 **Windows, with [Scoop](https://scoop.sh):**
 
 ```powershell
-scoop bucket add square_impact https://github.com/moexx399/scoop-bucket
-scoop install square_impact
+scoop bucket add moexx399 https://github.com/moexx399/scoop-bucket
+scoop install moexx399/square_impact
 ```
 
 Scoop puts `square_impact` on your PATH, and `scoop update square_impact` keeps
@@ -576,12 +576,13 @@ python packaging/homebrew/formula.py --version 1.2.3 --tag 1.2.3 --dist DIR
 ### Scoop bucket
 
 [moexx399/scoop-bucket](https://github.com/moexx399/scoop-bucket) holds the
-Scoop manifest for the Windows zip. It updates itself: its Excavator workflow
-checks this repository's latest release every 4 hours, and on a new one
-rewrites the manifest's version, URL and SHA-256 and commits it (run it by
-hand from the bucket's Actions tab to pick up a release at once). Its CI
-installs the package with Scoop on Windows and runs it. Nothing in this
-repository needs to change for a release.
+Scoop manifest for the Windows zip (`bucket/square_impact.json`). It updates
+itself: its `square_impact update` workflow checks this repository's latest
+release every 4 hours, and on a new one rewrites the manifest's version, URL
+and SHA-256, commits it, and install-tests it with Scoop on Windows (checking
+the version, numpy, and that shots and settings are in `%LOCALAPPDATA%`). Run
+that workflow by hand from the bucket's Actions tab to pick up a release at
+once. Nothing in this repository needs to change for a release.
 
 To build locally, do the same as the workflow by hand:
 
