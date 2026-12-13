@@ -146,41 +146,48 @@ def ball_blob(f, w, h, with_size=False):
     into connected blobs; the ball is the largest one that's about as wide as it
     is tall or wider (club highlights are thin lines or small marks). Works on
     both the strobe-lit dark scene and the grey floor of brighter rooms."""
-    B = block_means(f, w, h)
-    bh, bw = len(B), len(B[0])
-    hot = []
-    for row in B:
-        thr = sorted(row)[bw // 2] + BLOB_CONTRAST
-        hot.append([v > thr for v in row])
+    if np is not None and len(f) >= w * h and w >= BLOCK and h >= BLOCK:
+        a = _block_means_np(f, w, h)
+        hot_a = a > (np.sort(a, axis=1)[:, a.shape[1] // 2] + BLOB_CONTRAST)[:, None]
+        starts = np.argwhere(hot_a).tolist()   # row by row, like the loops below
+        B, hot = a.tolist(), hot_a.tolist()
+        bh, bw = a.shape
+    else:
+        B = block_means(f, w, h)
+        bh, bw = len(B), len(B[0])
+        hot = []
+        for row in B:
+            thr = sorted(row)[bw // 2] + BLOB_CONTRAST
+            hot.append([v > thr for v in row])
+        starts = ((y, x) for y in range(bh) for x in range(bw))
     seen = [[False] * bw for _ in range(bh)]
     best, best_score = None, 0
-    for y0 in range(bh):
-        for x0 in range(bw):
-            if not hot[y0][x0] or seen[y0][x0]:
-                continue
-            stack, cells = [(y0, x0)], []
-            seen[y0][x0] = True
-            while stack:
-                y, x = stack.pop()
-                cells.append((y, x))
-                for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
-                    if 0 <= ny < bh and 0 <= nx < bw and hot[ny][nx] and not seen[ny][nx]:
-                        seen[ny][nx] = True
-                        stack.append((ny, nx))
-            if len(cells) < BLOB_MIN_BLOCKS:
-                continue
-            ys, xs = [c[0] for c in cells], [c[1] for c in cells]
-            width, height = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
-            # the ball reads as an ellipse ~1-4.5x wider than tall; club shafts are
-            # tall and thin, floor markers and reflections long and flat: not the ball
-            if not 0.8 * height <= width <= BLOB_MAX_ASPECT * height:
-                continue
-            score = len(cells)
-            if score > best_score:
-                wsum = sum(B[y][x] for y, x in cells)
-                best_score = score
-                best = (sum((x * BLOCK + 2) * B[y][x] for y, x in cells) / wsum,
-                        sum((y * BLOCK + 2) * B[y][x] for y, x in cells) / wsum, len(cells))
+    for y0, x0 in starts:
+        if not hot[y0][x0] or seen[y0][x0]:
+            continue
+        stack, cells = [(y0, x0)], []
+        seen[y0][x0] = True
+        while stack:
+            y, x = stack.pop()
+            cells.append((y, x))
+            for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if 0 <= ny < bh and 0 <= nx < bw and hot[ny][nx] and not seen[ny][nx]:
+                    seen[ny][nx] = True
+                    stack.append((ny, nx))
+        if len(cells) < BLOB_MIN_BLOCKS:
+            continue
+        ys, xs = [c[0] for c in cells], [c[1] for c in cells]
+        width, height = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        # the ball reads as an ellipse ~1-4.5x wider than tall; club shafts are
+        # tall and thin, floor markers and reflections long and flat: not the ball
+        if not 0.8 * height <= width <= BLOB_MAX_ASPECT * height:
+            continue
+        score = len(cells)
+        if score > best_score:
+            wsum = sum(B[y][x] for y, x in cells)
+            best_score = score
+            best = (sum((x * BLOCK + 2) * B[y][x] for y, x in cells) / wsum,
+                    sum((y * BLOCK + 2) * B[y][x] for y, x in cells) / wsum, len(cells))
     return best if best is None or with_size else best[:2]
 
 
@@ -190,15 +197,21 @@ def rest_position(frames, w, h):
     of the first 8 frames, which keeps still things (the ball) and drops moving
     ones (club highlights), and on brightness against the floor beside it, so
     the ball's shape doesn't matter."""
-    first = [block_means(f, w, h) for f in frames[:8]]
-    floor_min = [[min(b[y][x] for b in first) for x in range(len(first[0][0]))]
-                 for y in range(len(first[0]))]
+    if np is not None and all(len(f) >= w * h for f in frames[:8]):
+        floor_min = np.min([_block_means_np(f, w, h) for f in frames[:8]], axis=0).tolist()
+    else:
+        first = [block_means(f, w, h) for f in frames[:8]]
+        floor_min = [[min(b[y][x] for b in first) for x in range(len(first[0][0]))]
+                     for y in range(len(first[0]))]
     (bx, by), contrast = find_ball(floor_min)
     x, y = bx * BLOCK + 2, by * BLOCK + 2
     if contrast >= MIN_BALL_CONTRAST and len(frames) >= 2:
         # That's the best-scoring block, which can be well off centre: 15 px low on
         # a ball on a tee. Settle on its centre, on the frames' per-pixel minimum.
-        still = bytes(map(min, *frames[:8]))
+        if np is not None and len({len(f) for f in frames[:8]}) == 1:
+            still = np.min([np.frombuffer(f, np.uint8) for f in frames[:8]], axis=0).tobytes()
+        else:
+            still = bytes(map(min, *frames[:8]))
         for _ in range(8):
             nx, ny = ball_centroid(still, w, h, int(x), int(y))
             settled = abs(nx - x) < 1 and abs(ny - y) < 1
@@ -331,6 +344,10 @@ BLOCK = 4  # ball search works on 4x4 block means
 
 
 def block_means(f, w, h):
+    """BLOCKxBLOCK means of a frame (rounded down), as rows of lists. Partial
+    blocks at the right and bottom edges are left out."""
+    if np is not None and len(f) >= w * h:
+        return _block_means_np(f, w, h).tolist()
     out = []
     for by in range(h // BLOCK):
         colsum = [0] * w
@@ -339,6 +356,14 @@ def block_means(f, w, h):
         out.append([sum(colsum[bx * BLOCK:(bx + 1) * BLOCK]) // (BLOCK * BLOCK)
                     for bx in range(w // BLOCK)])
     return out
+
+
+def _block_means_np(f, w, h):
+    bh, bw = h // BLOCK, w // BLOCK
+    a = np.frombuffer(f, np.uint8, count=w * h).reshape(h, w)[:bh * BLOCK, :bw * BLOCK].astype(np.uint16)
+    rows = sum(a[k::BLOCK] for k in range(BLOCK))         # strided adds: ~10x faster than
+    cells = sum(rows[:, k::BLOCK] for k in range(BLOCK))  # .reshape().sum(axis=...) here
+    return (cells // (BLOCK * BLOCK)).astype(np.int32)    # uint16: 16 * 255 fits
 
 
 def find_ball(B, near=None, reach=(12, 3)):
@@ -351,6 +376,8 @@ def find_ball(B, near=None, reach=(12, 3)):
     if near:
         xs = range(max(14, near[0] - reach[0]), min(bw - 14, near[0] + reach[0] + 1))
         ys = range(max(1, near[1] - reach[1]), min(bh - 1, near[1] + reach[1] + 1))
+    if np is not None and len(xs) and len(ys):
+        return _find_ball_np(B, xs, ys)
     best, pos = -1e9, None
     for by in ys:
         pre = [0]
@@ -362,6 +389,19 @@ def find_ball(B, near=None, reach=(12, 3)):
             if blob - floor > best:
                 best, pos = blob - floor, (bx, by)
     return pos, best
+
+
+def _find_ball_np(B, xs, ys):
+    a = np.asarray(B, dtype=np.int64)
+    X, Y = np.arange(xs.start, xs.stop)[None, :], np.arange(ys.start, ys.stop)[:, None]
+    blob = sum(a[Y + dy, X + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)) / 9
+    pre = np.concatenate([np.zeros((a.shape[0], 1), np.int64), a.cumsum(axis=1)], axis=1)[Y[:, 0]]
+    floor = (pre[:, X[0] - 4] - pre[:, X[0] - 14] + pre[:, X[0] + 14] - pre[:, X[0] + 4]) / 20
+    score = blob - floor
+    i, j = divmod(int(np.argmax(score)), score.shape[1])   # the first best, row by row, like the loop
+    if not score[i, j] > -1e9:
+        return None, -1e9
+    return (xs.start + j, ys.start + i), float(score[i, j])
 
 
 def find_impact_ordered(frames, w, h, earliest=1):
@@ -453,6 +493,8 @@ def ball_centroid(f, w, h, cx, cy, rw=28, rh=14):
     """Brightness-weighted centroid of the pixels well above the local floor
     in a window around (cx, cy): the ball's position to a fraction of a pixel."""
     x0, x1, y0, y1 = max(0, cx - rw), min(w, cx + rw), max(0, cy - rh), min(h, cy + rh)
+    if np is not None and x1 > x0 and y1 > y0 and len(f) >= w * h:
+        return _ball_centroid_np(f, w, h, cx, cy, x0, x1, y0, y1)
     vals = sorted(v for y in range(y0, y1) for v in f[y * w + x0:y * w + x1])
     floor, top = vals[len(vals) // 2], vals[-max(1, len(vals) // 50)]
     thr = floor + (top - floor) / 2
@@ -465,6 +507,21 @@ def ball_centroid(f, w, h, cx, cy, rw=28, rh=14):
                 sy += (v - thr) * y
                 sw += v - thr
     return (sx / sw, sy / sw) if sw else (cx, cy)
+
+
+def _ball_centroid_np(f, w, h, cx, cy, x0, x1, y0, y1):
+    win = np.frombuffer(f, np.uint8, count=w * h).reshape(h, w)[y0:y1, x0:x1]
+    vals = np.sort(win, axis=None)
+    floor, top = int(vals[len(vals) // 2]), int(vals[-max(1, len(vals) // 50)])
+    thr = floor + (top - floor) / 2
+    ys, xs = np.nonzero(win > thr)   # row by row, like the loop
+    if not len(ys):
+        return cx, cy
+    d = win[ys, xs] - thr
+    # thr is a whole or half grey level, so every term is a multiple of 0.5 and
+    # the sums stay far below 2**53: exact in any order, so they match the loop's
+    sw = float(d.sum())
+    return float((d * (x0 + xs)).sum()) / sw, float((d * (y0 + ys)).sum()) / sw
 
 
 def ring_seam(frames, w):
