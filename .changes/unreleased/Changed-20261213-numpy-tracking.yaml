@@ -1,3 +1,0 @@
-kind: Changed
-body: 'Replays appear sooner: with numpy (included in the executables) finding the moment of contact takes about 20 ms instead of 350 ms per shot, and the ball crop is ready in about a tenth of the time. Results are identical'
-time: 2026-12-13T00:00:02.000000-06:00

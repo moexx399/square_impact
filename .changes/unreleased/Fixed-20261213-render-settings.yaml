@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'Previewing on the settings page no longer leaks unsaved values into a new shot''s impact.png, and no longer holds up a shot that lands while the preview renders. Display settings now travel with each render instead of being swapped in globally'
-time: 2026-12-13T00:00:00.000000-06:00

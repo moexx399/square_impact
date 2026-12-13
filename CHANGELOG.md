@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 Entries are managed with [changie](https://changie.dev): add one with
 `changie new` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## v0.18.0 - 2026-12-12
+### Added
+* Replays and settings previews render about 5-10x faster: image processing uses numpy, which the executables now include (each download is a little larger). From source it is optional (pip install numpy); without it the pictures are identical, just slower. square_impact version shows which is in use
+### Changed
+* Source code: square_impact is now a package of modules (device, capture, imaging, viewer, web, pureplay, settings, cli, ...) with the overlay and settings pages as HTML files. python square_impact.py still works, as does python -m square_impact; the executables are unchanged
+* Replays appear sooner: with numpy (included in the executables) finding the moment of contact takes about 20 ms instead of 350 ms per shot, and the ball crop is ready in about a tenth of the time. Results are identical
+### Fixed
+* Previewing on the settings page no longer leaks unsaved values into a new shot's impact.png, and no longer holds up a shot that lands while the preview renders. Display settings now travel with each render instead of being swapped in globally
+
 ## v0.17.0 - 2026-11-15
 ### Added
 * Pureplay mode (--pureplay or the settings page): follows the Pureplay round over its Accessory API and tags each replay with the player, hole, shot and club, then the result once the ball is at rest, on the OBS overlay, in the viewers and in meta.json. square_impact pureplay checks the link
