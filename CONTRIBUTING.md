@@ -63,7 +63,7 @@ built from.
 | `cli.py` | command line, banner, update check, self-update |
 | `common.py` | platform, data folders, terminal colour |
 
-Globals that change at run time (every setting's, the adb in use, `SHOTS_DIR`,
+Globals that change at run time (every capture/overlay setting's, the adb in use, `SHOTS_DIR`,
 `CONFIG_PATH`) are read from other modules as `module.NAME`, never imported
 with `from .module import NAME`, which would copy the value once at import.
 In tests, patch a name in the module that *uses* it.
@@ -111,6 +111,12 @@ Most of the code can be developed and tested offline:
   Read the setting where it's used, not as a default argument,
   and pass it explicitly to worker processes: they don't see the main process's
   settings.
+- Display and Image tuning settings (the ones the settings page previews) have
+  no global: they're fields of `imaging.RenderSettings`. Each render takes one
+  with `settings.render_settings()` when it starts and passes it down, so a
+  preview's unsaved values never reach another render. A new display setting
+  needs a `SETTINGS` entry without an attr plus a `RenderSettings` field of the
+  same name and default (a test checks).
 - Device facts (memory addresses, log lines, timings) are documented in
   [docs/DEVICE_NOTES.md](docs/DEVICE_NOTES.md). Update it if you find out
   something new.

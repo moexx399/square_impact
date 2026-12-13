@@ -1,5 +1,6 @@
 """Settings: definitions, the square_impact.json config file, and applying them."""
 
+import dataclasses
 import json
 import math
 import os
@@ -9,7 +10,7 @@ import threading
 
 from . import VERSION
 from .common import USER_DIR
-from .imaging import CROPS
+from .imaging import CROPS, RenderSettings
 
 
 # Every setting can be overridden from square_impact.json next to the exe (or
@@ -52,41 +53,38 @@ SETTINGS = [
              "ball: a 640x192 window centred on the ball where it starts, then held still. follow: "
              "the same window panning with the ball. left / right / full: fixed parts of the launch "
              "camera's frame. Saved clips always keep the full frame.",
-             "DISPLAY_CROP", choices=list(CROPS)),
+             choices=list(CROPS)),
     _setting("trim_front", "Display", "float", 0.2, "Trim start",
              "Fraction of each clip dropped from the start, where the club is still on its way in. "
-             "0 shows everything.", "DISPLAY_TRIM_FRONT", min=0, max=0.45, step=0.05),
+             "0 shows everything.", min=0, max=0.45, step=0.05),
     _setting("trim_back", "Display", "float", 0.2, "Trim end",
              "Fraction of each clip dropped from the end, where the ball is flying away.",
-             "DISPLAY_TRIM_BACK", min=0, max=0.45, step=0.05),
+             min=0, max=0.45, step=0.05),
     _setting("denoise", "Display", "bool", False, "Denoise",
-             "Average the launch camera's sensor grain out of the still parts of each frame.",
-             "DISPLAY_DENOISE"),
+             "Average the launch camera's sensor grain out of the still parts of each frame."),
     _setting("enhance", "Display", "bool", True, "Enhance",
-             "Lift the launch camera's dark scene and sharpen edges (see Image tuning).",
-             "DISPLAY_ENHANCE"),
+             "Lift the launch camera's dark scene and sharpen edges (see Image tuning)."),
 
     _setting("tone_median", "Image tuning", "int", 50, "Brightness of moving things",
              "Where the shadow lift puts a clip's median brightness, for whatever moves (the "
-             "club, the struck ball). 0-255.", "TONE_MEDIAN", min=10, max=200),
+             "club, the struck ball). 0-255.", min=10, max=200),
     _setting("tone_median_still", "Image tuning", "int", 28, "Brightness of the still scene",
              "The same for the still turf and room. Keep it well below the moving value so the "
-             "club stands out.", "TONE_MEDIAN_STILL", min=5, max=200),
+             "club stands out.", min=5, max=200),
     _setting("tone_gamma_min", "Image tuning", "float", 0.4, "Strongest lift",
              "Smallest gamma the lift may use: lower lifts dark clips harder (and shows more grain).",
-             "TONE_GAMMA_MIN", min=0.2, max=1.0, step=0.05),
+             min=0.2, max=1.0, step=0.05),
     _setting("motion_lo", "Image tuning", "int", 4, "Motion: still below",
              "Grey levels a pixel may differ from the clip's still background and still count as "
-             "still scene.", "MOTION_LO", min=0, max=60),
+             "still scene.", min=0, max=60),
     _setting("motion_hi", "Image tuning", "int", 14, "Motion: moving above",
              "Grey levels of difference from which a pixel gets the full moving lift (in between, "
-             "it's blended).", "MOTION_HI", min=1, max=100),
+             "it's blended).", min=1, max=100),
     _setting("sharpen_amount", "Image tuning", "float", 1.2, "Sharpening strength",
-             "How hard edges are sharpened. 0 turns sharpening off.", "SHARPEN_AMOUNT",
-             min=0, max=4, step=0.1),
+             "How hard edges are sharpened. 0 turns sharpening off.", min=0, max=4, step=0.1),
     _setting("sharpen_threshold", "Image tuning", "int", 3, "Sharpening grain threshold",
              "Grey levels: smaller differences are treated as grain and left alone.",
-             "SHARPEN_THRESHOLD", min=0, max=40),
+             min=0, max=40),
 
     _setting("port", "OBS overlay", "int", 8765, "Web server port",
              "Port of the overlay (http://localhost:PORT/) and this settings page.",
@@ -179,6 +177,16 @@ def setting(key):
         if key in src:
             return src[key]
     return SETTING[key]["default"]
+
+
+def render_settings(overrides=None):
+    """The display settings for one render (imaging.RenderSettings): the
+    effective values, with `overrides` ({key: value}: a settings-page preview's
+    unsaved values) on top. Display and Image tuning settings have no module
+    global; every render takes one of these when it starts."""
+    values = {f.name: setting(f.name) for f in dataclasses.fields(RenderSettings)}
+    values.update(overrides or {})
+    return RenderSettings(**values)
 
 
 def setting_owner(attr):

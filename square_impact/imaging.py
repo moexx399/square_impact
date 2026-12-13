@@ -2,6 +2,7 @@
 crop), PNG output and the logo."""
 
 import collections
+import dataclasses
 import functools
 import math
 import os
@@ -15,25 +16,26 @@ from .shots import load_shot
 MIN_BALL_CONTRAST = 40  # resting ball scores 70-92 vs floor; empty floor ~16
 
 
-def write_impact_snapshot(out_dir):
+def write_impact_snapshot(out_dir, rs):
     """impact.png: a still of the moment of impact, full frame, one per board
     stacked (launch camera's contact frame, denoised, over the spin camera's
-    first strobe-lit frame). Returns its path, or None if no board has one."""
+    first strobe-lit frame), processed as `rs` (RenderSettings) says. Returns
+    its path, or None if no board has one."""
     rows, width = [], 0
     for s in load_shot(out_dir):
         if s.get("impact") not in s["idxs"]:
             continue
         cam = s["cams"][0]
         frames, i = s["frames"][cam], s["idxs"].index(s["impact"])
-        if s["board"] == "r1" and DISPLAY_DENOISE:   # average with the frames around contact
+        if s["board"] == "r1" and rs.denoise:   # average with the frames around contact
             lo = max(0, i - 3)
             f = denoise(frames[lo:i + 4], parallel=False)[i - lo]
         else:
             f = frames[i]
-        if s["board"] == "r1" and DISPLAY_ENHANCE:   # as in the overlay and viewers,
+        if s["board"] == "r1" and rs.enhance:   # as in the overlay and viewers,
             # with the whole clip telling what's still and what's moving
-            f = enhance([f], s["w"], s["h"], tone_curves(frames), still_background(frames),
-                        parallel=False)[0]
+            f = enhance([f], s["w"], s["h"], tone_curves(frames, rs), still_background(frames),
+                        parallel=False, rs=rs)[0]
         rows.append((s["w"], s["h"], f))
         width = max(width, s["w"])
     if not rows:
@@ -67,13 +69,7 @@ def write_sheets(out_dir):
 # the others are fixed horizontal slices of the launch camera's frame.
 CROPS = {"ball": (0.0, 1.0), "follow": (0.0, 1.0), "full": (0.0, 1.0),
          "left": (0.0, 0.5), "right": (0.5, 1.0)}
-DISPLAY_CROP = "ball"  # set from --crop
 BALL_CROP = (640, 192)  # 10:3 on both boards, so the OBS source never changes size
-# The start of a clip is mostly the club still on its way in, and the end the
-# ball rolling away; drop these fractions of the frames before showing it
-# (saved clips keep every frame).
-DISPLAY_TRIM_FRONT = 0.2  # set from --trim-front
-DISPLAY_TRIM_BACK = 0.2   # set from --trim-back
 
 
 def trim_clip(meta, front=0.0, back=0.0):
@@ -463,7 +459,33 @@ def ring_seam(frames, w):
 
 # ---------------------------------------------------------------- display pipeline
 
-DISPLAY_DENOISE = False  # set from settings: denoise (--denoise / --no-denoise)
+@dataclasses.dataclass(frozen=True)
+class RenderSettings:
+    """The display settings one render uses. Built once when a render starts
+    (settings.render_settings(): saved settings, or a preview's unsaved ones)
+    and passed down the pipeline, never read from module globals, so a
+    settings-page preview and a live shot can render at the same time with
+    different values. Pickled to the worker processes too. Field names are the
+    setting keys; the defaults are their defaults (a test checks)."""
+    # Crop (see CROPS); saved clips stay full-frame.
+    crop: str = "ball"
+    # The start of a clip is mostly the club still on its way in, and the end the
+    # ball rolling away; drop these fractions of the frames before showing it
+    # (saved clips keep every frame).
+    trim_front: float = 0.2
+    trim_back: float = 0.2
+    denoise: bool = False      # see denoise()
+    enhance: bool = True       # see the tone curves below
+    tone_median: int = 50        # the curve for moving things puts a clip's median brightness here,
+    tone_median_still: int = 28  # the one for the still scene (turf, room) here...
+    tone_gamma_min: float = 0.4  # ...but neither lifts harder than this
+    motion_lo: int = 4           # grey levels off the still background: still below,
+    motion_hi: int = 14          # moving above
+    sharpen_amount: float = 1.2  # unsharp mask strength
+    sharpen_threshold: int = 3   # grey levels: smaller differences are grain, left alone
+
+
+DEFAULT_RENDER = RenderSettings()
 
 
 _POOL = None
@@ -529,38 +551,34 @@ def _denoise_span(frames, first, count, radius, thr):
 # show. The overlay and viewers lift the shadows and sharpen edges. The club
 # itself only shows as its bright edges (its dark body is as dark as the floor),
 # so lifting everything alike would bring the turf up to the club: what moves
-# gets the full lift, the still scene a gentler one.
-DISPLAY_ENHANCE = True  # set from --no-enhance
-TONE_MEDIAN = 50        # the curve for moving things puts a clip's median brightness here,
-TONE_MEDIAN_STILL = 28  # the one for the still scene (turf, room) here...
-TONE_GAMMA_MIN = 0.4    # ...but neither lifts harder than this
-MOTION_LO, MOTION_HI = 4, 14   # grey levels off the still background: still below, moving above
-SHARPEN_AMOUNT = 1.2    # unsharp mask strength
-SHARPEN_THRESHOLD = 3   # grey levels: smaller differences are grain, left alone
+# gets the full lift, the still scene a gentler one (RenderSettings' tone_* and
+# motion_* settings).
 
 
-def tone_curve(frames, median=None):
+def tone_curve(frames, median=None, gamma_min=None):
     """Lookup table that lifts a dark clip's shadows: from the black point (the
     1st percentile) a gamma curve that puts the clip's median at `median`. White
     stays white, so the ball keeps its shading rather than clipping. It never
     darkens: a clip that's bright already (gamma would be > 1) only gets its
-    black point set."""
+    black point set. Defaults: DEFAULT_RENDER's tone_median and tone_gamma_min."""
     sample = sorted(v for f in frames for v in f[::97])
     black, mid = sample[len(sample) // 100], sample[len(sample) // 2]
-    median = median or TONE_MEDIAN
+    median = median or DEFAULT_RENDER.tone_median
+    gamma_min = DEFAULT_RENDER.tone_gamma_min if gamma_min is None else gamma_min
     if black >= 250:
         return bytes(range(256))
     span = 255 - black
     if mid - black < 1:
-        gamma = TONE_GAMMA_MIN
+        gamma = gamma_min
     else:
-        gamma = min(1.0, max(TONE_GAMMA_MIN, math.log(median / 255) / math.log((mid - black) / span)))
+        gamma = min(1.0, max(gamma_min, math.log(median / 255) / math.log((mid - black) / span)))
     return bytes(round(255 * max(0.0, (v - black) / span) ** gamma) for v in range(256))
 
 
-def tone_curves(frames):
-    """(still, moving) lookup tables for a clip: see TONE_MEDIAN_STILL."""
-    return tone_curve(frames, TONE_MEDIAN_STILL), tone_curve(frames, TONE_MEDIAN)
+def tone_curves(frames, rs=DEFAULT_RENDER):
+    """(still, moving) lookup tables for a clip: see RenderSettings.tone_median_still."""
+    return (tone_curve(frames, rs.tone_median_still, rs.tone_gamma_min),
+            tone_curve(frames, rs.tone_median, rs.tone_gamma_min))
 
 
 def still_background(frames):
@@ -570,14 +588,13 @@ def still_background(frames):
     return bytes(sorted(px)[n // 2] for px in zip(*frames))
 
 
-def enhance(frames, w, h, curves=None, background=None, parallel=True):
+def enhance(frames, w, h, curves=None, background=None, parallel=True, rs=DEFAULT_RENDER):
     """Sharpen edges, then apply the tone curves: each pixel gets the still
     curve where it matches the clip's still background and the moving one where
-    it differs by MOTION_HI or more, blended between. (Sharpening first, so its
+    it differs by rs.motion_hi or more, blended between. (Sharpening first, so its
     grain threshold is in the sensor's grey levels.) `background` defaults to
     the clip's own; without one (fewer than 3 frames) everything counts as moving."""
-    still, moving = curves or tone_curves(frames)
-    tune = (SHARPEN_AMOUNT, SHARPEN_THRESHOLD, MOTION_LO, MOTION_HI)
+    still, moving = curves or tone_curves(frames, rs)
     n = len(frames)
     if background is None and n >= 3:
         background = still_background(frames)
@@ -586,19 +603,17 @@ def enhance(frames, w, h, curves=None, background=None, parallel=True):
             pool = process_pool()
             k = min(8, n)
             bounds = [n * i // k for i in range(k + 1)]
-            jobs = [pool.submit(_enhance_span, frames[lo:hi], w, h, background, still, moving, tune)
+            jobs = [pool.submit(_enhance_span, frames[lo:hi], w, h, background, still, moving, rs)
                     for lo, hi in zip(bounds, bounds[1:])]
             return [f for j in jobs for f in j.result()]
         except (OSError, RuntimeError):   # no worker processes available: do it here
             pass
-    return _enhance_span(frames, w, h, background, still, moving, tune)
+    return _enhance_span(frames, w, h, background, still, moving, rs)
 
 
-def _enhance_span(frames, w, h, background, still, moving, tune):
-    """Worker side of enhance(). `tune` carries the settings, since worker
-    processes don't see the main process's config: (sharpen amount, sharpen
-    threshold, MOTION_LO, MOTION_HI)."""
-    amount, thr, lo, hi = tune
+def _enhance_span(frames, w, h, background, still, moving, rs):
+    """Worker side of enhance(): `rs` (RenderSettings) is pickled to it."""
+    amount, thr, lo, hi = rs.sharpen_amount, rs.sharpen_threshold, rs.motion_lo, rs.motion_hi
     out = []
     for f in frames:
         s = sharpen(f, w, h, amount, thr)
@@ -627,9 +642,9 @@ def sharpen(f, w, h, amount=None, thr=None):
     """Unsharp mask with a threshold: each pixel is pushed away from its 3x3
     neighbourhood mean, but only where it differs from it by more than `thr`,
     so the club's, shaft's and ball's edges get crisper while flat areas'
-    grain isn't amplified. Defaults: SHARPEN_AMOUNT, SHARPEN_THRESHOLD."""
-    amount = SHARPEN_AMOUNT if amount is None else amount
-    thr = SHARPEN_THRESHOLD if thr is None else thr
+    grain isn't amplified. Defaults: DEFAULT_RENDER's sharpen_amount, sharpen_threshold."""
+    amount = DEFAULT_RENDER.sharpen_amount if amount is None else amount
+    thr = DEFAULT_RENDER.sharpen_threshold if thr is None else thr
     if w < 3 or h < 3:
         return f
     sums = []   # horizontal 3-pixel sums per row, edges repeated
@@ -651,63 +666,53 @@ def sharpen(f, w, h, amount=None, thr=None):
     return bytes(out)
 
 
-# Display settings are module globals; a settings-page preview renders with
-# different values for a moment, so every render holds this lock.
-RENDER_LOCK = threading.RLock()
 # Denoising and ball tracking don't depend on the tunable settings, and are the
 # slow part of a render: kept for the last few (shot, camera, trim) combinations,
-# so previewing settings on a saved shot updates quickly.
+# so previewing settings on a saved shot updates quickly. Renders run
+# concurrently (a preview and a live shot), so the cache has its own lock, held
+# only to look up and store: two renders missing at once both compute.
 _RENDER_CACHE = collections.OrderedDict()
+_RENDER_CACHE_LOCK = threading.Lock()
 RENDER_CACHE_SIZE = 8
 
 
 def _cached(key, make):
-    if key in _RENDER_CACHE:
-        _RENDER_CACHE.move_to_end(key)
-        return _RENDER_CACHE[key]
-    value = _RENDER_CACHE[key] = make()
-    while len(_RENDER_CACHE) > RENDER_CACHE_SIZE:
-        _RENDER_CACHE.popitem(last=False)
+    with _RENDER_CACHE_LOCK:
+        if key in _RENDER_CACHE:
+            _RENDER_CACHE.move_to_end(key)
+            return _RENDER_CACHE[key]
+    value = make()
+    with _RENDER_CACHE_LOCK:
+        _RENDER_CACHE[key] = value
+        while len(_RENDER_CACHE) > RENDER_CACHE_SIZE:
+            _RENDER_CACHE.popitem(last=False)
     return value
 
 
-def display_segments(shot_dir, overrides=None):
+def display_segments(shot_dir, rs):
     """A saved shot as shown in the overlay and viewers: per board segment, the
-    frames trimmed (r1), denoised and enhanced (r1), cropped (--crop; by default
-    a still window centred on the ball's starting position) and with cameras
-    stacked. Saved files are never changed. `overrides`: {setting key: value}
-    to render with instead of the current settings (the settings page's preview)."""
-    from .settings import SETTING, SETTINGS   # here: settings imports this module
-    with RENDER_LOCK:
-        saved = {s["attr"]: globals()[s["attr"]] for s in SETTINGS if s["key"] in (overrides or {})}
-        try:
-            for k, v in (overrides or {}).items():
-                globals()[SETTING[k]["attr"]] = v
-            return _display_segments(shot_dir)
-        finally:
-            globals().update(saved)
-
-
-def _display_segments(shot_dir):
+    frames trimmed (r1), denoised and enhanced (r1), cropped (by default a still
+    window centred on the ball's starting position) and with cameras stacked,
+    all as `rs` (RenderSettings) says. Saved files are never changed."""
     out = []
     for s in load_shot(shot_dir):
         idxs = s["idxs"]
         lo, hi = 0, len(idxs)
         r1 = s["board"] == "r1"
         if r1 and s.get("impact") in idxs:
-            t = trim_clip(s, DISPLAY_TRIM_FRONT, DISPLAY_TRIM_BACK)
+            t = trim_clip(s, rs.trim_front, rs.trim_back)
             lo = idxs.index(t["idxs"][0])
             hi = lo + len(t["idxs"])
         w, h = s["w"], s["h"]
-        on_ball = DISPLAY_CROP in ("ball", "follow") and "impact" in s   # raw grab/sample stay whole
+        on_ball = rs.crop in ("ball", "follow") and "impact" in s   # raw grab/sample stay whole
         raws = [s["frames"][cam][lo:hi] for cam in s["cams"]]
         # before cropping: denoise needs aligned frames, and sharpening the crop's
         # black padding would draw a line along its edge
         shown = [_cached(("denoise", shot_dir, cam, lo, hi), lambda raw=raw: denoise(raw))
-                 if r1 and DISPLAY_DENOISE else raw for cam, raw in zip(s["cams"], raws)]
-        if r1 and DISPLAY_ENHANCE:
-            curves = tone_curves([f for frames in shown for f in frames])   # one pair: cameras match
-            shown = [enhance(frames, w, h, curves) for frames in shown]
+                 if r1 and rs.denoise else raw for cam, raw in zip(s["cams"], raws)]
+        if r1 and rs.enhance:
+            curves = tone_curves([f for frames in shown for f in frames], rs)   # one pair: cameras match
+            shown = [enhance(frames, w, h, curves, rs=rs) for frames in shown]
         per_cam = []
         for cam, raw, frames in zip(s["cams"], raws, shown):
             if on_ball:
@@ -715,11 +720,11 @@ def _display_segments(shot_dir):
                 path = _cached(("ball", shot_dir, cam, lo, hi),
                                lambda raw=raw, w=w, h=h, b=s["board"]:
                                    ball_path(raw, w, h, b, resting_ball(raw, w, h, b)))
-                if DISPLAY_CROP == "ball":
+                if rs.crop == "ball":
                     path = [path[0]] * len(path)   # where the clip starts, then hold still
                 frames = [crop_window(f, w, h, x, y, cw, ch) for f, (x, y) in zip(frames, path)]
             else:
-                x0, x1 = crop_columns(w, DISPLAY_CROP if r1 and not on_ball else "full")
+                x0, x1 = crop_columns(w, rs.crop if r1 and not on_ball else "full")
                 cw, ch = x1 - x0, h
                 frames = [crop_frame(f, w, h, x0, x1) for f in frames]
             per_cam.append(frames)

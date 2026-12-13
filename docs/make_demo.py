@@ -84,7 +84,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo.gif"))
     a = ap.parse_args()
     settings.load_settings({})   # the defaults, not anyone's square_impact.json
-    segs = imaging.display_segments(a.shot)
+    segs = imaging.display_segments(a.shot, settings.render_settings())
     seg = segs[0]          # the launch camera's swing
     frame_cs = round(100 / settings.setting("fps"))
     delays = [frame_cs + (settings.setting("hold") // 10 if i == seg["impact"] else 0)

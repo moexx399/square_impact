@@ -10,13 +10,14 @@ import time
 
 from importlib import resources
 
-from . import imaging, settings, shots
+from . import settings, shots
 from .capture import shot_manager
 from .common import paint
 from .imaging import display_segments, logo_png, warm_up_pool
 from .pureplay import pureplay_card
 from .settings import (
-    PREVIEW_GROUPS, SETTING, coerce_setting, page_config, save_settings, settings_state, settings_url,
+    PREVIEW_GROUPS, SETTING, coerce_setting, page_config, render_settings, save_settings, settings_state,
+    settings_url,
 )
 from .shots import latest_capture, saved_shots, shot_meta
 
@@ -93,7 +94,7 @@ class Overlay:
 def overlay_payload(out_dir, info=""):
     """(header, bytes) for a saved shot as displayed (see display_segments):
     each segment's frames in play order, segments one after another."""
-    segs = display_segments(out_dir)
+    segs = display_segments(out_dir, render_settings())
     header = {"segments": [{"board": s["board"], "w": s["w"], "h": s["h"], "n": len(s["frames"]),
                             "impact": s["impact"]} for s in segs],
               "info": info, "name": os.path.basename(out_dir),
@@ -256,7 +257,7 @@ def obs(cams, pad, port, pureplay=None):
     except OSError:
         sys.exit(f"port {port} is in use: is square_impact already running (obs, live or settings)? "
                  f"Stop it, or pick another port with --port or the settings page.")
-    if imaging.DISPLAY_DENOISE or imaging.DISPLAY_ENHANCE:
+    if settings.setting("denoise") or settings.setting("enhance"):
         warm_up_pool()
     try:  # last saved shot, so /replay works for positioning before any new shot
         last = latest_capture()
@@ -340,7 +341,7 @@ def preview_payload(name, edits):
     for k, v in edits.items():
         if k in SETTING and SETTING[k]["group"] in PREVIEW_GROUPS:
             overrides[k] = SETTING[k]["default"] if v is None else coerce_setting(k, v)
-    segs = display_segments(os.path.join(shots.SHOTS_DIR, name), overrides)
+    segs = display_segments(os.path.join(shots.SHOTS_DIR, name), render_settings(overrides))
     header = {"name": name,
               "segments": [{"board": s["board"], "w": s["w"], "h": s["h"], "n": len(s["frames"]),
                             "impact": s["impact"]} for s in segs]}
