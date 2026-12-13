@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'Scoop installs now keep shots and settings in %LOCALAPPDATA%\square_impact as intended (0.19.0 didn''t recognise current Scoop versions, so they stayed in the app folder and would not carry over to the next version)'
+time: 2026-12-13T00:00:04.000000-06:00

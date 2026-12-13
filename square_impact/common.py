@@ -34,11 +34,12 @@ HOMEBREW = FROZEN and not WINDOWS and f"{os.sep}Cellar{os.sep}" in os.path.realp
 def scoop_install(exe):
     """True for an executable Scoop installed: Scoop puts each version in
     <scoop>/apps/square_impact/<version>, run through the `current` link to it,
-    and writes its own manifest.json and install.json beside the program."""
+    and writes its install record beside the program: scoop-install.json
+    (install.json in older Scoop versions)."""
     folder = os.path.dirname(os.path.abspath(exe))
     parts = os.path.normcase(folder).split(os.sep)
     return (len(parts) >= 3 and parts[-3] == "apps" and parts[-2] == "square_impact"
-            and all(os.path.isfile(os.path.join(folder, n)) for n in ("manifest.json", "install.json")))
+            and any(os.path.isfile(os.path.join(folder, n)) for n in ("scoop-install.json", "install.json")))
 
 
 # Installed with Scoop (Windows): every `scoop update` installs the new version

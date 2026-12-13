@@ -706,18 +706,20 @@ class Scoop(unittest.TestCase):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
 
-        def app(*parts, scoop_files=True):
+        def app(*parts, scoop_files=("scoop-install.json", "scoop-manifest.json")):
             folder = os.path.join(root, *parts)
             os.makedirs(folder)
-            for name in ("manifest.json", "install.json") if scoop_files else ():
+            for name in scoop_files:
                 with open(os.path.join(folder, name), "w") as fh:
                     fh.write("{}")
             return os.path.join(folder, "square_impact.exe")
 
+        # what current Scoop writes (seen on a real install), and older Scoop's names
         self.assertTrue(common.scoop_install(app("scoop", "apps", "square_impact", "current")))
-        self.assertTrue(common.scoop_install(app("scoop", "apps", "square_impact", "0.19.0")))
+        self.assertTrue(common.scoop_install(app("scoop", "apps", "square_impact", "0.19.0",
+                                                 scoop_files=("install.json", "manifest.json"))))
         self.assertFalse(common.scoop_install(app("Downloads", "square_impact")))          # unzipped by hand
-        self.assertFalse(common.scoop_install(app("x", "apps", "square_impact", "1", scoop_files=False)))
+        self.assertFalse(common.scoop_install(app("x", "apps", "square_impact", "1", scoop_files=())))
         self.assertFalse(common.scoop_install(app("scoop", "apps", "other_app", "current")))
 
     def test_scoop_install_lets_scoop_update(self):
