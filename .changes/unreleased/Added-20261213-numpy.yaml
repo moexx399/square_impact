@@ -1,0 +1,3 @@
+kind: Added
+body: 'Replays and settings previews render about 5-10x faster: image processing uses numpy, which the executables now include (each download is a little larger). From source it is optional (pip install numpy); without it the pictures are identical, just slower. square_impact version shows which is in use'
+time: 2026-12-13T00:00:01.000000-06:00

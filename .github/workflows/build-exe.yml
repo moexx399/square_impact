@@ -55,8 +55,9 @@ jobs:
           # changie always names version notes with a v prefix
           [ -f ".changes/v$version.md" ] || { echo "::error::missing .changes/v$version.md (run 'changie batch')"; exit 1; }
 
-      - name: Install PyInstaller
-        run: python -m pip install --upgrade pip pyinstaller
+      - name: Install PyInstaller and numpy
+        # numpy speeds up the image processing; every executable bundles it (#8)
+        run: python -m pip install --upgrade pip pyinstaller numpy
 
       - name: Download adb (Android SDK platform-tools)
         run: |
@@ -90,7 +91,9 @@ jobs:
         run: |
           exe=dist/square_impact; [ "${{ matrix.platform }}" = windows ] && exe=dist/square_impact.exe
           "$exe" --help > /dev/null
-          "$exe" version
+          "$exe" version | tee version.txt
+          # the bundled numpy must actually load, or replays silently fall back to the slow path
+          grep -q "^image processing: numpy" version.txt || { echo "::error::the executable isn't using numpy"; exit 1; }
 
       - name: Package
         run: |

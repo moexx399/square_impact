@@ -19,8 +19,12 @@ These rules aren't negotiable. Pull requests that break them can't be merged.
 3. **Keep work off the Omni.** Parse logs and process images on the PC. The
    Omni should only run the one log follower and plain `dd` reads of the
    buffers a shot needs.
-2. **Standard library only.** Users run it with a bare Python or the exe, so
-   there are no runtime dependencies. Dev tools (ruff, PyInstaller) are fine.
+2. **Standard library, plus numpy for speed.** The one allowed runtime
+   dependency is numpy, and only to speed up image processing: the executables
+   bundle it, and every numpy path keeps a pure-Python twin that gives the same
+   bytes (tests compare them), so running from source with a bare Python still
+   works. Anything else stays standard library. Dev tools (ruff, PyInstaller)
+   are fine.
 
 ## Getting set up
 
