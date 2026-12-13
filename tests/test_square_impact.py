@@ -1640,3 +1640,86 @@ class PackageLayout(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(imaging.np is not None, "numpy not installed: only the pure-Python path to test")
+class NumpyMatchesPurePython(unittest.TestCase):
+    """The numpy fast paths (#8) must give exactly the pure-Python bytes."""
+
+    def both(self, fn, *args, **kwargs):
+        from unittest import mock
+        fast = fn(*args, **kwargs)
+        with mock.patch.object(imaging, "np", None):
+            slow = fn(*args, **kwargs)
+        self.assertTrue(fast == slow, f"numpy and pure Python differ: {fn.__name__}")   # no megabyte diffs
+
+    def clips(self):
+        rng = random.Random(8)
+        yield 40, 6, [bytes(rng.randrange(256) for _ in range(240)) for _ in range(9)]      # full range
+        yield 31, 5, [bytes(rng.randrange(0, 30) for _ in range(155)) for _ in range(5)]    # dark grain
+        yield W, H, shot_frames(contact=4, n=9, speed=20)                                   # a real-ish shot
+
+    def test_sharpen(self):
+        for w, h, frames in self.clips():
+            for amount, thr in ((None, None), (0, 0), (4.0, 0), (1.25, 2.5), (0.5, 40)):
+                for f in frames:
+                    self.both(imaging.sharpen, f, w, h, amount, thr)
+        for w, h in ((2, 5), (5, 2), (3, 3)):   # tiny frames: returned as they are, or the smallest kernel
+            self.both(imaging.sharpen, bytes(range(w * h)), w, h)
+
+    def test_enhance(self):
+        settings_cases = [imaging.DEFAULT_RENDER,
+                          imaging.RenderSettings(sharpen_amount=0, motion_lo=0, motion_hi=1),
+                          imaging.RenderSettings(sharpen_amount=4.0, sharpen_threshold=0, tone_median=200,
+                                                 tone_median_still=5, tone_gamma_min=0.2),
+                          imaging.RenderSettings(motion_lo=60, motion_hi=1)]   # lo above hi
+        curves = (bytes(range(255, -1, -1)), bytes(range(256)))                # moving darker than still
+        for w, h, frames in self.clips():
+            for rs in settings_cases:
+                self.both(imaging.enhance, frames, w, h, parallel=False, rs=rs)
+            self.both(imaging.enhance, frames[:2], w, h, parallel=False)   # no background
+            self.both(imaging.enhance, frames, w, h, curves, parallel=False)
+
+    def test_denoise_and_still_background(self):
+        for _, _, frames in self.clips():
+            self.both(imaging.still_background, frames)
+            self.both(imaging.still_background, frames[:4])   # even count
+            for radius, thr in ((3, 14), (1, 1), (5, 0), (2, 256)):
+                self.both(imaging.denoise, frames, radius, thr, parallel=False)
+            self.both(imaging._denoise_span, frames, 2, 3, 3, 14)
+
+    def test_display_pipeline(self):
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        r1 = {"board": "r1", "cams": [0, 1], "w": W, "h": H, "fps": 500.0, "idxs": list(range(12)),
+              "impact": 6, "frames": {0: shot_frames(contact=6, n=12, speed=20),
+                                      1: shot_frames(contact=6, n=12, speed=25)}}
+        with mock.patch.object(shots, "SHOTS_DIR", d):
+            out = shots.save_shot([r1], "info")
+
+        def render(rs):
+            imaging._RENDER_CACHE.clear()   # or the second path would get the first's denoise
+            return imaging.display_segments(out, rs)
+
+        def snapshot(rs):
+            with open(imaging.write_impact_snapshot(out, rs), "rb") as fh:
+                return fh.read()
+
+        for rs in (imaging.DEFAULT_RENDER, imaging.RenderSettings(denoise=True, crop="full"),
+                   imaging.RenderSettings(denoise=True, sharpen_amount=3.0, motion_lo=1, motion_hi=40)):
+            self.both(render, rs)
+            self.both(snapshot, rs)
+
+class PureFallback(unittest.TestCase):
+    def test_runs_without_numpy(self):
+        """SQUARE_IMPACT_NO_NUMPY=1 forces the pure-Python path, which is also
+        what runs where numpy isn't installed."""
+        root = os.path.join(os.path.dirname(__file__), "..")
+        env = dict(os.environ, SQUARE_IMPACT_NO_NUMPY="1")
+        code = ("from square_impact import imaging; print(imaging.np, imaging.accelerator()); "
+                "print(len(imaging.sharpen(bytes(range(64)), 8, 8)))")
+        r = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["None", "pure", "Python", "(numpy", "not", "available)", "64"])

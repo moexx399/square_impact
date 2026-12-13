@@ -87,7 +87,10 @@ Windows, `~/Library/Application Support/square_impact/adb` on macOS,
   ```
 
 **From source:** Python 3.10+ (standard library only, nothing to `pip install`;
-on Linux the viewers need Tk, e.g. `apt install python3-tk`) and `adb`:
+on Linux the viewers need Tk, e.g. `apt install python3-tk`) and `adb`.
+Optionally `pip install numpy` (the executables include it): replays and
+settings previews then render about 5-10x faster, with identical pictures
+(`square_impact version` shows which is in use). `adb`:
 `winget install Google.PlatformTools` on Windows, `brew install
 android-platform-tools` on macOS, `apt install adb` (or your distribution's
 package) on Linux.
@@ -520,10 +523,11 @@ Each one:
 1. downloads Google's latest Android SDK platform-tools for its platform and
    takes `adb` (on Windows `adb.exe` with `AdbWinApi.dll` and `AdbWinUsbApi.dll`)
    and `NOTICE.txt`;
-2. builds a one-file executable with PyInstaller, bundling those files (on
-   Windows with the icon, drawn by `logo_ico()` in `square_impact/imaging.py`);
+2. builds a one-file executable with PyInstaller, bundling those files and
+   numpy (on Windows with the icon, drawn by `logo_ico()` in
+   `square_impact/imaging.py`);
 3. smoke-tests it with `square_impact version`, which runs the bundled adb and
-   needs no device;
+   needs no device, and fails the build unless it reports numpy in use;
 4. uploads its zip (executable, README, LICENSE, CHANGELOG, adb license notice)
    as a workflow artifact.
 
@@ -559,7 +563,7 @@ python packaging/homebrew/formula.py --version 1.2.3 --tag 1.2.3 --dist DIR
 To build locally, do the same as the workflow by hand:
 
 ```bash
-pip install pyinstaller
+pip install pyinstaller numpy
 mkdir adb   # copy adb (Windows: adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll) and NOTICE.txt from platform-tools into it
 python -c "from square_impact.imaging import logo_ico; open('square_impact.ico', 'wb').write(logo_ico())"   # Windows only
 pyinstaller --onefile --console --name square_impact --icon square_impact.ico --add-data "adb:adb" --add-data "square_impact/pages:square_impact/pages" square_impact.py

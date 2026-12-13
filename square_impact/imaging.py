@@ -12,6 +12,23 @@ import zlib
 
 from .shots import load_shot
 
+# Optional numpy: vectorised versions of the per-pixel loops in the display
+# pipeline (sharpen, enhance, denoise, the still background). They give exactly
+# the same bytes as the pure-Python code (the tests compare them), many times
+# faster. The executables bundle numpy; running from source without it, or with
+# SQUARE_IMPACT_NO_NUMPY=1 set (for debugging), the pure-Python code runs.
+try:
+    if os.environ.get("SQUARE_IMPACT_NO_NUMPY"):
+        raise ImportError("SQUARE_IMPACT_NO_NUMPY is set")
+    import numpy as np
+except ImportError:
+    np = None
+
+
+def accelerator():
+    """What the image processing runs on, for `square_impact version`."""
+    return f"numpy {np.__version__}" if np is not None else "pure Python (numpy not available)"
+
 
 MIN_BALL_CONTRAST = 40  # resting ball scores 70-92 vs floor; empty floor ~16
 
@@ -502,7 +519,10 @@ def process_pool():
 
 
 def warm_up_pool():
-    """Start the worker processes now so the first shot doesn't pay for it."""
+    """Start the worker processes now so the first shot doesn't pay for it.
+    With numpy there's no pool to start: see denoise()."""
+    if np is not None:
+        return
     threading.Thread(target=lambda: list(process_pool().map(abs, range(8))), daemon=True).start()
 
 
@@ -511,9 +531,10 @@ def denoise(frames, radius=3, thr=14, parallel=True):
     averaged with the same pixel in up to `radius` frames either side, but only
     those within `thr` grey levels of it. The still floor gets averaged (noise
     5.8 -> 2.6 grey levels on real shots) while the moving club and ball, whose
-    pixels change by far more, are left sharp. Split across worker processes."""
+    pixels change by far more, are left sharp. Split across worker processes,
+    unless numpy does it (faster in one process than starting the workers)."""
     n = len(frames)
-    if parallel and n >= 8:
+    if parallel and n >= 8 and np is None:
         try:
             pool = process_pool()
             k = min(8, n)
@@ -529,6 +550,8 @@ def denoise(frames, radius=3, thr=14, parallel=True):
 
 def _denoise_span(frames, first, count, radius, thr):
     """Denoise frames[first:first+count] using the neighbours present in `frames`."""
+    if np is not None:
+        return _denoise_span_np(frames, first, count, radius, thr)
     out = []
     for t in range(first, first + count):
         cur = frames[t]
@@ -543,6 +566,21 @@ def _denoise_span(frames, first, count, radius, thr):
                     n += 1
             o[i] = (s + n // 2) // n
         out.append(bytes(o))
+    return out
+
+
+def _denoise_span_np(frames, first, count, radius, thr):
+    stack = np.stack([np.frombuffer(f, np.uint8) for f in frames]).astype(np.int32)
+    out = []
+    for t in range(first, first + count):
+        cur = stack[t]
+        s, n = cur.copy(), np.ones_like(cur)
+        for k in range(max(0, t - radius), min(len(frames), t + radius + 1)):
+            if k != t:
+                near = np.abs(stack[k] - cur) < thr   # -thr < u - v < thr
+                s += np.where(near, stack[k], 0)
+                n += near
+        out.append(((s + n // 2) // n).astype(np.uint8).tobytes())
     return out
 
 
@@ -585,6 +623,9 @@ def still_background(frames):
     """Per-pixel median over a clip: the scene with the club and the flying
     ball gone (each is at any one spot for only a few frames)."""
     n = len(frames)
+    if np is not None:
+        stack = np.stack([np.frombuffer(f, np.uint8) for f in frames])
+        return np.partition(stack, n // 2, axis=0)[n // 2].tobytes()
     return bytes(sorted(px)[n // 2] for px in zip(*frames))
 
 
@@ -598,7 +639,7 @@ def enhance(frames, w, h, curves=None, background=None, parallel=True, rs=DEFAUL
     n = len(frames)
     if background is None and n >= 3:
         background = still_background(frames)
-    if parallel and n >= 8:
+    if parallel and n >= 8 and np is None:
         try:
             pool = process_pool()
             k = min(8, n)
@@ -614,6 +655,8 @@ def enhance(frames, w, h, curves=None, background=None, parallel=True, rs=DEFAUL
 def _enhance_span(frames, w, h, background, still, moving, rs):
     """Worker side of enhance(): `rs` (RenderSettings) is pickled to it."""
     amount, thr, lo, hi = rs.sharpen_amount, rs.sharpen_threshold, rs.motion_lo, rs.motion_hi
+    if np is not None:
+        return _enhance_span_np(frames, w, h, background, still, moving, amount, thr, lo, hi)
     out = []
     for f in frames:
         s = sharpen(f, w, h, amount, thr)
@@ -638,6 +681,24 @@ def _enhance_span(frames, w, h, background, still, moving, rs):
     return out
 
 
+def _enhance_span_np(frames, w, h, background, still, moving, amount, thr, lo, hi):
+    still_lut, moving_lut = np.frombuffer(still, np.uint8), np.frombuffer(moving, np.uint8)
+    bg = None if background is None else np.frombuffer(background, np.uint8).astype(np.int32)
+    span = max(1, hi - lo)
+    out = []
+    for f in frames:
+        s = np.frombuffer(sharpen(f, w, h, amount, thr), np.uint8)
+        if bg is None:
+            out.append(moving_lut[s].tobytes())
+            continue
+        d = np.frombuffer(f, np.uint8).astype(np.int32) - bg   # see _enhance_span
+        sv, mv = still_lut[s].astype(np.int32), moving_lut[s].astype(np.int32)
+        blend = sv + (mv - sv) * (d - lo) // span   # floor division, as in Python
+        o = np.select([d <= lo, d >= hi], [sv, mv], blend)
+        out.append(o.astype(np.uint8).tobytes())
+    return out
+
+
 def sharpen(f, w, h, amount=None, thr=None):
     """Unsharp mask with a threshold: each pixel is pushed away from its 3x3
     neighbourhood mean, but only where it differs from it by more than `thr`,
@@ -647,6 +708,8 @@ def sharpen(f, w, h, amount=None, thr=None):
     thr = DEFAULT_RENDER.sharpen_threshold if thr is None else thr
     if w < 3 or h < 3:
         return f
+    if np is not None:
+        return _sharpen_np(f, w, h, amount, thr)
     sums = []   # horizontal 3-pixel sums per row, edges repeated
     for y in range(h):
         r = f[y * w:(y + 1) * w]
@@ -664,6 +727,16 @@ def sharpen(f, w, h, amount=None, thr=None):
             if d > thr or d < -thr:
                 out[o + x] = min(255, max(0, round(v + amount * d)))
     return bytes(out)
+
+
+def _sharpen_np(f, w, h, amount, thr):
+    a = np.frombuffer(f, np.uint8).reshape(h, w).astype(np.int32)
+    p = np.pad(a, 1, mode="edge")   # edges repeated, as above
+    total = sum(p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3))
+    d = a - total / 9
+    edge = (d > thr) | (d < -thr)
+    pushed = np.clip(np.rint(a + amount * d), 0, 255)   # rint: round half to even, like round()
+    return np.where(edge, pushed, a).astype(np.uint8).tobytes()
 
 
 # Denoising and ball tracking don't depend on the tunable settings, and are the

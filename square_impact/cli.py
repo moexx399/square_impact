@@ -16,7 +16,7 @@ from . import __doc__ as USAGE
 from .capture import CAM_LISTS, impact, shot_once
 from .common import EXE_NAME, FROZEN, HOMEBREW, MACOS, WINDOWS, colour_available, data_dir, paint
 from .device import BOARD_MODE, connected_boards, device_layout, find_adb, status, stop_children_at_exit
-from .imaging import CROPS, logo_rgba
+from .imaging import CROPS, accelerator, logo_rgba
 from .pureplay import pureplay_monitor, start_pureplay
 from .settings import load_settings
 from .viewer import live, view
@@ -34,6 +34,7 @@ def version_info():
     out = subprocess.run([adb, "version"], capture_output=True, text=True)
     print(f"adb: {adb}")
     print("    " + "\n    ".join(out.stdout.strip().splitlines()[:2]))
+    print(f"image processing: {accelerator()}")
     if out.returncode:
         sys.exit("adb failed to run")
 
