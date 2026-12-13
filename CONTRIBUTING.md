@@ -42,6 +42,32 @@ You'll also want [changie](https://changie.dev) for changelog entries:
 `winget install miniscruff.changie` (or `brew install changie`, or
 `go install github.com/miniscruff/changie@latest`).
 
+## Code layout
+
+The code is the `square_impact` package; `square_impact.py` at the top only
+starts it (so `python square_impact.py obs` works from a checkout, as does
+`python -m square_impact obs`), and is the entry script the executable is
+built from.
+
+| Module | What's in it |
+|---|---|
+| `device.py` | adb, the read-only device commands, reading frame buffers, following the Omni's log |
+| `capture.py` | shot capture: the frames around each shot, contact, pairing the two boards |
+| `imaging.py` | ball and contact detection, the display pipeline (denoise, enhance, crop), PNG output, the logo |
+| `shots.py` | shot folders: save, load, prune, `meta.json` |
+| `viewer.py` | the Tk viewer (`view`, `live`) |
+| `web.py` | the local web server: OBS overlay, settings page, preview |
+| `pages/` | the overlay and settings pages (HTML/JS) |
+| `pureplay.py` | Pureplay mode |
+| `settings.py` | setting definitions and `square_impact.json` |
+| `cli.py` | command line, banner, update check, self-update |
+| `common.py` | platform, data folders, terminal colour |
+
+Globals that change at run time (every setting's, the adb in use, `SHOTS_DIR`,
+`CONFIG_PATH`) are read from other modules as `module.NAME`, never imported
+with `from .module import NAME`, which would copy the value once at import.
+In tests, patch a name in the module that *uses* it.
+
 ## Working without an Omni
 
 Most of the code can be developed and tested offline:
@@ -78,10 +104,11 @@ Most of the code can be developed and tested offline:
 - Match the surrounding code: small functions, comments that explain *why*
   (device quirks, timing), not what.
 - Line length 110. `ruff check .` must pass.
-- Anything a user might want to tune belongs in `SETTINGS` in `square_impact.py`
+- Anything a user might want to tune belongs in `SETTINGS` in `square_impact/settings.py`
   (key, group, type, default, limits, help text, when it takes effect). It then
   shows up on the settings page and can be set in `square_impact.json`
-  automatically. Read the setting where it's used, not as a default argument,
+  automatically. Its global lives in the module that uses it (see Code layout).
+  Read the setting where it's used, not as a default argument,
   and pass it explicitly to worker processes: they don't see the main process's
   settings.
 - Device facts (memory addresses, log lines, timings) are documented in
@@ -90,7 +117,7 @@ Most of the code can be developed and tested offline:
 
 ## Releasing (maintainers)
 
-The version lives in `square_impact.py` (`VERSION`) and `pyproject.toml`.
+The version lives in `square_impact/__init__.py` (`VERSION`) and `pyproject.toml`.
 changie updates both.
 
 ```bash

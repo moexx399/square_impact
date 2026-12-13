@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>square_impact settings</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<style>
+  :root { --bg: #0b1522; --card: #13233a; --line: #22385a; --text: #e8eef6; --dim: #93a4ba;
+          --accent: #ff8a1f; --accent-ink: #1b0e02; --ok: #4cc38a; --bad: #ff6b6b; --field: #0e1a2c; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f3f5f8; --card: #ffffff; --line: #d9e0ea; --text: #142033; --dim: #5b6b80;
+            --field: #f7f9fc; --accent-ink: #1b0e02; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 22px 16px 8px;
+           max-width: 1440px; margin: 0 auto; }
+  .layout { max-width: 1440px; margin: 0 auto; padding: 8px 16px 110px; display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(380px, 560px); gap: 0 24px; align-items: start; }
+  .layout > main { padding: 0; max-width: none; margin: 0; min-width: 0; }
+  aside { position: sticky; top: 12px; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: minmax(0, 1fr); }
+                               aside { position: static; order: -1; } }
+  .pv { padding-bottom: 14px; }
+  .pvhead { display: flex; gap: 8px; padding: 6px 18px 10px; }
+  .pvhead select { flex: 1; min-width: 0; }
+  .pvhead button { padding: 7px 12px; }
+  .screen { position: relative; background: #000; margin: 0 18px; border-radius: 8px; overflow: hidden;
+            min-height: 60px; }
+  .screen canvas { display: block; width: 100%; height: auto; }
+  #pvBusy { position: absolute; top: 8px; right: 8px; font-size: 12px; padding: 2px 9px;
+            border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 600;
+            visibility: hidden; }
+  #pvBusy.on { visibility: visible; }
+  .pvinfo { display: flex; justify-content: space-between; gap: 10px; padding: 8px 18px 0;
+            font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #pvFrame.impact { color: var(--accent); font-weight: 600; }
+  .pv .help { padding: 6px 18px 0; margin: 0; }
+  header img { width: 48px; height: 48px; }
+  h1 { font-size: 20px; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--dim); font-size: 13px; word-break: break-all; }
+  main { max-width: 860px; margin: 0 auto; padding: 8px 16px 110px; }
+  .warn { border: 1px solid var(--bad); border-radius: 10px; padding: 10px 14px; margin: 10px 0;
+          color: var(--bad); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+            margin: 16px 0; overflow: hidden; }
+  section h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent);
+               margin: 0; padding: 14px 18px 6px; }
+  .row { display: grid; grid-template-columns: 1fr 220px; gap: 6px 18px; padding: 12px 18px;
+         border-top: 1px solid var(--line); }
+  section h2 + .row { border-top: 0; }
+  .row label { font-weight: 600; }
+  .help { color: var(--dim); font-size: 13px; margin-top: 2px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; }
+  .tag { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--dim); }
+  .tag.file { border-color: var(--accent); color: var(--accent); }
+  .tag.cli { border-color: var(--bad); color: var(--bad); }
+  .reset { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0 2px;
+           font: inherit; font-size: 12px; text-decoration: underline; }
+  .ctl { align-self: center; justify-self: end; width: 100%; }
+  input[type=number], input[type=text], select { width: 100%; padding: 8px 10px; border-radius: 9px;
+         font: inherit; border: 1px solid var(--line); background: var(--field); color: var(--text); }
+  input[type=number]:focus, input[type=text]:focus, select:focus { outline: 2px solid var(--accent);
+         outline-offset: 1px; }
+  .switch { justify-self: end; }
+  .switch input { width: 46px; height: 26px; appearance: none; border-radius: 999px; cursor: pointer;
+                  background: var(--line); position: relative; transition: background .15s; margin: 0; }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+                         border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { left: 23px; }
+  .row.changed { box-shadow: inset 3px 0 0 var(--accent); }
+  .err { grid-column: 1 / -1; color: var(--bad); font-size: 13px; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card);
+         border-top: 1px solid var(--line); padding: 12px 16px; }
+  .bar div { max-width: 1440px; margin: 0 auto; display: flex; gap: 10px; align-items: center; }
+  .bar span { flex: 1; color: var(--dim); font-size: 14px; }
+  .bar span.ok { color: var(--ok); } .bar span.bad { color: var(--bad); }
+  button.primary, button.secondary { font: inherit; font-weight: 600; border-radius: 9px;
+         padding: 9px 18px; cursor: pointer; border: 1px solid var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink); }
+  button.secondary { background: transparent; color: var(--text); border-color: var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  @media (max-width: 600px) { .row { grid-template-columns: 1fr; } .ctl { justify-self: stretch; }
+                              .switch { justify-self: start; } }
+</style></head>
+<body>
+<header><img src="/logo.png" alt=""><div><h1>square_impact settings</h1><p id="path"></p></div></header>
+<div class="layout">
+<main><div id="warnings"></div><div id="groups">Loading…</div></main>
+<aside><section class="pv">
+  <h2>Preview</h2>
+  <div class="pvhead">
+    <select id="pvShot" aria-label="Saved shot"></select>
+    <button class="secondary" id="pvPrev" title="Previous frame" aria-label="Previous frame">◀</button>
+    <button class="secondary" id="pvPlay">Pause</button>
+    <button class="secondary" id="pvNext" title="Next frame" aria-label="Next frame">▶</button>
+  </div>
+  <div class="screen"><canvas id="pv"></canvas><div id="pvBusy">Rendering…</div></div>
+  <div class="pvinfo"><span id="pvFrame"></span><span id="pvStatus"></span></div>
+  <p class="help">A shot saved on this computer, shown with your changes before you save them:
+    Display and Image tuning settings are rendered by square_impact, playback settings
+    (speed, freeze, pause, brightness) apply instantly.</p>
+</section></aside>
+</div>
+<div class="bar"><div><span id="status">No changes</span>
+  <button class="secondary" id="discard" disabled>Discard</button>
+  <button class="primary" id="save" disabled>Save</button></div></div>
+<script>
+const APPLIES = { 'live': 'applies right away', 'next shot': 'applies from the next shot',
+                  'restart': 'applies after a restart' };
+let state = null;           // last state from the server
+const edits = {};           // key -> new value, or null = back to the default
+
+const el = (tag, props = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+};
+const shown = s => s.key in edits ? (edits[s.key] === null ? s.default : edits[s.key])
+                                  : (s.saved ?? s.default);
+
+function control(s) {
+  const v = shown(s);
+  if (s.kind === 'bool') {
+    const i = el('input', { type: 'checkbox', checked: !!v, id: 'f_' + s.key });
+    i.onchange = () => edit(s, i.checked);
+    return el('span', { className: 'ctl switch' }, i);
+  }
+  if (s.kind === 'choice') {
+    const sel = el('select', { id: 'f_' + s.key });
+    for (const c of s.choices) sel.append(el('option', { value: c, textContent: c, selected: c === v }));
+    sel.onchange = () => edit(s, sel.value);
+    return el('span', { className: 'ctl' }, sel);
+  }
+  if (s.kind === 'text') {
+    const i = el('input', { type: 'text', id: 'f_' + s.key, value: v, spellcheck: false });
+    i.oninput = () => { if (i.value.trim() !== '') edit(s, i.value.trim()); };
+    return el('span', { className: 'ctl' }, i);
+  }
+  const i = el('input', { type: 'number', id: 'f_' + s.key, value: v,
+                          step: s.step ?? (s.kind === 'int' ? 1 : 'any') });
+  if (s.min != null) i.min = s.min;
+  if (s.max != null) i.max = s.max;
+  i.oninput = () => { if (i.value !== '') edit(s, Number(i.value)); };
+  return el('span', { className: 'ctl' }, i);
+}
+
+// edits[key]: a value to save, or null to take the setting out of the file (its default)
+function edit(s, v) {
+  if (v === (s.saved ?? s.default)) delete edits[s.key];   // back to what's saved: no change
+  else edits[s.key] = v === s.default ? null : v;
+  refreshBar();
+  document.getElementById('row_' + s.key).classList.toggle('changed', s.key in edits);
+  schedulePreview(s.key);
+}
+
+// ---- preview: a saved shot rendered with the unsaved changes
+const PLAYBACK = ['fps', 'fps2', 'hold', 'gap', 'gain'];   // applied here, no re-render
+let previewKeys = new Set();       // rendered by square_impact (Display, Image tuning)
+let pv = null, pvReq = 0, pvTimer = null, pvAbort = null;
+const player = { tl: [], loopMs: 1, t0: 0, paused: false, idx: 0, lut: new Uint32Array(256), last: -1 };
+const $ = id => document.getElementById(id);
+const valueOf = k => shown(state.settings.find(s => s.key === k));
+
+function schedulePreview(key) {
+  if (key && PLAYBACK.includes(key)) return buildTimeline(false);
+  if (key && !previewKeys.has(key)) return;
+  clearTimeout(pvTimer);
+  pvTimer = setTimeout(renderPreview, 300);   // wait for typing / slider moves to settle
+}
+
+async function renderPreview() {
+  const shot = $('pvShot').value;
+  if (!shot) return;
+  const my = ++pvReq;
+  if (pvAbort) pvAbort.abort();               // a newer change replaces a render in flight
+  pvAbort = new AbortController();
+  $('pvBusy').classList.add('on');
+  const t = performance.now();
+  try {
+    const r = await fetch('/api/preview', { method: 'POST', signal: pvAbort.signal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shot, settings: edits }) });
+    if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+    const ab = await r.arrayBuffer();
+    if (my !== pvReq) return;
+    const n = new DataView(ab).getUint32(0);
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 4, n)));
+    const newShot = !pv || pv.header.name !== header.name;
+    pv = { header, buf: new Uint8Array(ab, 4 + n) };
+    buildTimeline(newShot);                   // a different shot starts from its first frame
+    $('pvStatus').textContent = 'rendered in ' + ((performance.now() - t) / 1000).toFixed(1) + ' s';
+  } catch (e) {
+    if (e.name !== 'AbortError' && my === pvReq) $('pvStatus').textContent = 'Preview failed: ' + e.message;
+  } finally {
+    if (my === pvReq) $('pvBusy').classList.remove('on');
+  }
+}
+
+function buildTimeline(restart) {
+  if (!pv) return;
+  const fps = +valueOf('fps') || 30, fps2 = +valueOf('fps2') || 10, hold = +valueOf('hold') || 0;
+  const gain = +valueOf('gain') || 1;
+  for (let i = 0; i < 256; i++) { const v = Math.min(255, Math.round(i * gain));
+    player.lut[i] = 0xff000000 | (v << 16) | (v << 8) | v; }
+  const tl = []; let off = 0, t = 0;
+  for (const g of pv.header.segments) {
+    const ms = 1000 / (g.board === 'r2' ? fps2 : fps);
+    for (let f = 0; f < g.n; f++) {
+      tl.push({ g, f, o: off + f * g.w * g.h, start: t });
+      t += ms + (f === g.impact ? hold : 0);
+    }
+    off += g.n * g.w * g.h;
+  }
+  const pos = player.tl.length ? (performance.now() - player.t0) % player.loopMs : 0;
+  player.tl = tl;
+  player.loopMs = Math.max(1, t + (+valueOf('gap') || 0));
+  player.t0 = performance.now() - (restart ? 0 : Math.min(pos, player.loopMs - 1));
+  player.idx = restart ? 0 : Math.min(player.idx, tl.length - 1);
+  player.last = -1;                           // redraw: frames, size or brightness changed
+}
+
+const cv = $('pv'), ctx = cv.getContext('2d');
+let img = null, px = null;
+function draw(i) {
+  const e = player.tl[i];
+  if (!e || !pv) return;
+  if (cv.width !== e.g.w || cv.height !== e.g.h || !img) {
+    cv.width = e.g.w; cv.height = e.g.h;
+    img = ctx.createImageData(e.g.w, e.g.h); px = new Uint32Array(img.data.buffer);
+  }
+  for (let k = 0, n = e.g.w * e.g.h; k < n; k++) px[k] = player.lut[pv.buf[e.o + k]];
+  ctx.putImageData(img, 0, 0);
+  const cam = e.g.board === 'r2' ? 'spin camera' : 'launch camera';
+  $('pvFrame').textContent = cam + ' · frame ' + (e.f + 1) + '/' + e.g.n +
+                             (e.f === e.g.impact ? ' · impact' : '');
+  $('pvFrame').classList.toggle('impact', e.f === e.g.impact);
+}
+
+function tick() {
+  requestAnimationFrame(tick);   // first, so an error drawing one frame can't stop playback for good
+  if (!player.tl.length || !pv) return;
+  if (!player.paused) {
+    const lt = (performance.now() - player.t0) % player.loopMs;
+    let i = 0;
+    while (i + 1 < player.tl.length && player.tl[i + 1].start <= lt) i++;
+    player.idx = i;
+  }
+  if (player.idx !== player.last) { player.last = player.idx; draw(player.idx); }
+}
+requestAnimationFrame(tick);
+
+function setPaused(p) {
+  if (!p) player.t0 = performance.now() - (player.tl[player.idx]?.start || 0);   // resume from here
+  player.paused = p;
+  $('pvPlay').textContent = p ? 'Play' : 'Pause';
+}
+$('pvPlay').onclick = () => setPaused(!player.paused);
+cv.onclick = () => setPaused(!player.paused);
+const step = d => { setPaused(true); const n = player.tl.length;
+                    if (n) player.idx = (player.idx + d + n) % n; };
+$('pvPrev').onclick = () => step(-1);
+$('pvNext').onclick = () => step(1);
+$('pvShot').onchange = () => renderPreview();   // the current clip keeps playing until the new one arrives
+
+async function initPreview() {
+  const r = await fetch('/api/shots', { cache: 'no-store' });
+  const { shots, preview_groups } = await r.json();
+  previewKeys = new Set(state.settings.filter(s => preview_groups.includes(s.group)).map(s => s.key));
+  const sel = $('pvShot');
+  for (const name of shots) {
+    const m = name.match(/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)_shot_(.+)$/);
+    sel.append(el('option', { value: name,
+      textContent: m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]} (${m[7]})` : name }));
+  }
+  if (shots.length) renderPreview();
+  else { sel.append(el('option', { textContent: 'No saved shots yet' })); sel.disabled = true;
+         $('pvStatus').textContent = 'Hit a shot and it will appear here'; }
+}
+
+function render(errors = {}) {
+  document.getElementById('path').textContent = 'v' + state.version + ' · saved to ' + state.path;
+  const w = document.getElementById('warnings');
+  w.replaceChildren(...state.warnings.map(t => el('div', { className: 'warn', textContent: t })));
+  const groups = new Map();
+  for (const s of state.settings) {
+    if (!groups.has(s.group)) groups.set(s.group, el('section', {}, el('h2', { textContent: s.group })));
+    const meta = el('div', { className: 'meta' },
+      el('span', { className: 'tag', textContent: APPLIES[s.applies] }),
+      el('span', { className: 'tag', textContent: 'default ' + s.default }));
+    if (s.saved != null)
+      meta.append(el('span', { className: 'tag file', textContent: 'set in config file' }));
+    if (s.source === 'command line')
+      meta.append(el('span', { className: 'tag cli',
+        textContent: 'overridden on the command line (now ' + s.value + ')' }));
+    if (shown(s) !== s.default) {
+      const r = el('button', { className: 'reset', textContent: 'reset to default', type: 'button' });
+      r.onclick = () => { edit(s, s.default); render(); };
+      meta.append(r);
+    }
+    const row = el('div', { className: 'row' + (s.key in edits ? ' changed' : ''), id: 'row_' + s.key },
+      el('div', {}, el('label', { htmlFor: 'f_' + s.key, textContent: s.label }),
+         s.help ? el('div', { className: 'help', textContent: s.help }) : null, meta),
+      control(s),
+      errors[s.key] ? el('div', { className: 'err', textContent: s.label + ' ' + errors[s.key] }) : null);
+    groups.get(s.group).append(row);
+  }
+  document.getElementById('groups').replaceChildren(...groups.values());
+}
+
+function refreshBar(msg, cls = '') {
+  const n = Object.keys(edits).length;
+  const st = document.getElementById('status');
+  st.textContent = msg || (n ? n + ' unsaved change' + (n > 1 ? 's' : '') : 'No changes');
+  st.className = cls;
+  document.getElementById('save').disabled = !n;
+  document.getElementById('discard').disabled = !n;
+}
+
+async function load() {
+  const r = await fetch('/api/settings', { cache: 'no-store' });
+  state = await r.json();
+  render();
+  refreshBar();
+  initPreview();
+}
+
+document.getElementById('discard').onclick = () => {
+  const rerender = Object.keys(edits).some(k => previewKeys.has(k));
+  for (const k of Object.keys(edits)) delete edits[k];
+  render(); refreshBar();
+  buildTimeline(false);
+  if (rerender) schedulePreview();
+};
+document.getElementById('save').onclick = async () => {
+  const btn = document.getElementById('save');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                              body: JSON.stringify(edits) });
+    const body = await r.json();
+    if (!r.ok) {
+      render(body.errors || {});
+      return refreshBar(body.error || 'Not saved: fix the highlighted settings', 'bad');
+    }
+    const restart = state.settings.some(s => s.key in edits && s.applies === 'restart');
+    for (const k of Object.keys(edits)) delete edits[k];
+    state = body;
+    render();
+    refreshBar(restart ? 'Saved. Restart square_impact for the changes marked "applies after a restart".'
+                       : 'Saved', 'ok');
+  } catch (e) {
+    refreshBar('Not saved: square_impact isn\'t reachable', 'bad');
+    btn.disabled = false;
+  }
+};
+window.addEventListener('beforeunload', e => { if (Object.keys(edits).length) e.preventDefault(); });
+load();
+</script></body></html>

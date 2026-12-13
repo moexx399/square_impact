@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "square_impact"
 version = "0.17.0"
@@ -24,6 +28,12 @@ Changelog = "https://github.com/moexx399/square_impact/blob/main/CHANGELOG.md"
 
 [project.scripts]
 square_impact = "square_impact:main"
+
+[tool.setuptools]
+packages = ["square_impact"]   # square_impact.py beside it is only the run-from-a-checkout script
+
+[tool.setuptools.package-data]
+square_impact = ["pages/*.html"]
 
 # Development tools only: `pip install ruff` (not needed to run square_impact)
 [tool.ruff]

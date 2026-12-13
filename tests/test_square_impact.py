@@ -5,8 +5,10 @@ these cover the image logic, the device command builders, and file handling.
 Run with:  python -m unittest discover -s tests -v
 """
 
+import collections
 import json
 import os
+import queue
 import random
 import re
 import shutil
@@ -21,6 +23,7 @@ import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import square_impact as si  # noqa: E402
+from square_impact import capture, cli, common, device, imaging, pureplay, settings, shots, web  # noqa: E402
 
 W, H = 1280, 192
 REST = (166, 142)  # ball rest position in px, as on the real launch board
@@ -72,18 +75,18 @@ def shot_frames(contact=35, n=71, speed=4, glow=False):
 
 class ContactDetection(unittest.TestCase):
     def test_contact_is_last_frame_before_ball_moves(self):
-        t, rest, contrast = si.find_impact_ordered(shot_frames(contact=35), W, H)
+        t, rest, contrast = imaging.find_impact_ordered(shot_frames(contact=35), W, H)
         self.assertEqual(t, 35)
         self.assertLessEqual(abs(rest[0] - REST[0]), 4)
         self.assertLessEqual(abs(rest[1] - REST[1]), 4)
-        self.assertGreater(contrast, si.MIN_BALL_CONTRAST)
+        self.assertGreater(contrast, imaging.MIN_BALL_CONTRAST)
 
     def test_club_light_on_resting_ball_does_not_trigger(self):
-        t, _, _ = si.find_impact_ordered(shot_frames(contact=35, glow=True), W, H)
+        t, _, _ = imaging.find_impact_ordered(shot_frames(contact=35, glow=True), W, H)
         self.assertEqual(t, 35)
 
     def test_slow_putt_is_detected(self):
-        t, _, _ = si.find_impact_ordered(shot_frames(contact=40, speed=3), W, H)
+        t, _, _ = imaging.find_impact_ordered(shot_frames(contact=40, speed=3), W, H)
         self.assertEqual(t, 40)
 
     def fast_shot(self, launch, speed=100, n=50):
@@ -94,10 +97,10 @@ class ContactDetection(unittest.TestCase):
     def test_fast_ball_contact_is_the_frame_nearest_launch(self):
         # launched late in the 2 ms between frames 35 and 36: by frame 36 the club
         # has met the ball, so 36 is nearer contact than 35 (ball still waiting)
-        t, _, _ = si.find_impact_ordered(self.fast_shot(35.8), W, H)
+        t, _, _ = imaging.find_impact_ordered(self.fast_shot(35.8), W, H)
         self.assertEqual(t, 36)
         # launched early in that gap: frame 35 is nearer
-        t, _, _ = si.find_impact_ordered(self.fast_shot(35.2), W, H)
+        t, _, _ = imaging.find_impact_ordered(self.fast_shot(35.2), W, H)
         self.assertEqual(t, 35)
 
     def test_rest_position_off_centre_does_not_look_like_the_ball_moving(self):
@@ -105,13 +108,13 @@ class ContactDetection(unittest.TestCase):
         # Tracking from there crept up to the centre over the first frames, which
         # looked like the ball moving: contact fired ~37 frames early on real drivers
         from unittest import mock
-        real = si.find_ball
+        real = imaging.find_ball
 
         def low(B, near=None, reach=(12, 3)):
             pos, score = real(B, near, reach)
             return (pos if near else (pos[0], pos[1] + 2)), score
-        with mock.patch.object(si, "find_ball", low):
-            t, rest, _ = si.find_impact_ordered(shot_frames(contact=35), W, H)
+        with mock.patch.object(imaging, "find_ball", low):
+            t, rest, _ = imaging.find_impact_ordered(shot_frames(contact=35), W, H)
         self.assertEqual(t, 35)
         self.assertLessEqual(abs(rest[1] - REST[1]), 2)
 
@@ -119,8 +122,8 @@ class ContactDetection(unittest.TestCase):
         # a ball that seems to move early (a false trigger) is ignored with a limit
         frames = [frame(t, (REST[0] + (t * 3 if 2 <= t <= 5 else 0), REST[1])) for t in range(30)]
         frames += [frame(t, (REST[0] + (t - 35) * 20 if t > 35 else REST[0], REST[1])) for t in range(30, 50)]
-        self.assertLess(si.find_impact_ordered(frames, W, H)[0], 10)
-        self.assertEqual(si.find_impact_ordered(frames, W, H, earliest=25)[0], 35)
+        self.assertLess(imaging.find_impact_ordered(frames, W, H)[0], 10)
+        self.assertEqual(imaging.find_impact_ordered(frames, W, H, earliest=25)[0], 35)
 
     def test_driver_ball_that_leaves_the_view_at_once_is_not_seen_late(self):
         # off a tee at driver speed the ball climbs out of the 192-px-tall view
@@ -134,26 +137,26 @@ class ContactDetection(unittest.TestCase):
                 out.append(frame(t, (x, y) if y > -10 and x < W + 20 else None))
             return out
         for launch, want in ((30.2, 30), (30.7, 31)):
-            t, _, _ = si.find_impact_ordered(driver(launch), W, H)
+            t, _, _ = imaging.find_impact_ordered(driver(launch), W, H)
             self.assertEqual(t, want, launch)
 
     def test_ball_faster_than_the_tracking_window_is_not_seen_late(self):
         # 30 px/frame jumps out of the centroid window; this used to be detected
         # two frames late
         for launch, want in ((35.0, 35), (35.5, 35), (35.7, 36)):
-            t, _, _ = si.find_impact_ordered(self.fast_shot(launch, speed=30), W, H)
+            t, _, _ = imaging.find_impact_ordered(self.fast_shot(launch, speed=30), W, H)
             self.assertEqual(t, want, launch)
 
     def test_ball_that_never_moves(self):
         frames = [frame(t) for t in range(40)]
-        t, _, contrast = si.find_impact_ordered(frames, W, H)
+        t, _, contrast = imaging.find_impact_ordered(frames, W, H)
         self.assertIsNone(t)
-        self.assertGreater(contrast, si.MIN_BALL_CONTRAST)
+        self.assertGreater(contrast, imaging.MIN_BALL_CONTRAST)
 
     def test_no_ball_has_low_contrast(self):
         frames = [frame(t, ball=None) for t in range(40)]
-        _, _, contrast = si.find_impact_ordered(frames, W, H)
-        self.assertLess(contrast, si.MIN_BALL_CONTRAST)
+        _, _, contrast = imaging.find_impact_ordered(frames, W, H)
+        self.assertLess(contrast, imaging.MIN_BALL_CONTRAST)
 
 
 class RingSeam(unittest.TestCase):
@@ -161,7 +164,7 @@ class RingSeam(unittest.TestCase):
         n, oldest = 32, 13
         # brightness ramps with age, so the only big jump is newest -> oldest
         ring = [frame(i, ball=None, level=((i - oldest) % n) * 2) for i in range(n)]
-        self.assertEqual(si.ring_seam(ring, W), oldest)
+        self.assertEqual(imaging.ring_seam(ring, W), oldest)
 
 
 class DeviceCommandsAreReadOnly(unittest.TestCase):
@@ -180,13 +183,13 @@ class DeviceCommandsAreReadOnly(unittest.TestCase):
 
     def commands(self):
         lay = {"nbuf": 256, "stride": 0x40000, "w": 1280, "h": 192}
-        yield si.watcher_cmd()                         # the only standing command on the Omni
-        yield si.snapshot_cmd(lay, 0, 230, 71)         # r1 window, wrapping
-        yield si.shot_trigger("echo x")                # legacy grab/sample --shot
+        yield device.watcher_cmd()                         # the only standing command on the Omni
+        yield capture.snapshot_cmd(lay, 0, 230, 71)         # r1 window, wrapping
+        yield device.shot_trigger("echo x")                # legacy grab/sample --shot
         r2 = {"nbuf": 128, "stride": 0x80000, "w": 1280, "h": 384}
-        yield si.snapshot_cmd(r2, 0, 10, 16)
-        yield si.snapshot_cmd(r2, 1, 120, 20)          # wraps past the end of the ring
-        yield si.log_trigger(si.SFIND_LINE, "echo x")
+        yield capture.snapshot_cmd(r2, 0, 10, 16)
+        yield capture.snapshot_cmd(r2, 1, 120, 20)          # wraps past the end of the ring
+        yield device.log_trigger(device.SFIND_LINE, "echo x")
 
     def test_no_writes(self):
         for cmd in self.commands():
@@ -215,9 +218,9 @@ class DeviceCommandsAreReadOnly(unittest.TestCase):
             "Jan 1 x sqocam: ##T 9011.0 sim_carry input bs(1.85) ba(2.50) bd(0.60) srate((97.80) x",
             "Jan 1 x sqocam: ##T 9020.0 sqp_sfind_main return : 1 ",
         ]
-        w = si.LogWatcher.__new__(si.LogWatcher)
+        w = device.LogWatcher.__new__(device.LogWatcher)
         w.p = type("P", (), {"stdout": io.BytesIO("".join(x + "\r\n" for x in lines).encode())})()
-        w.events, w.lines = si.queue.Queue(), si.collections.deque(maxlen=100)
+        w.events, w.lines = queue.Queue(), collections.deque(maxlen=100)
         w.started, w.last_line, w.fire = None, 0, None
         w._run()
         events = []
@@ -226,8 +229,8 @@ class DeviceCommandsAreReadOnly(unittest.TestCase):
         self.assertEqual([(e["kind"], e.get("F"), e["t"]) for e in events],
                          [("shot", 34, 9010.5), ("spin", None, 9020.0)])
         self.assertEqual(len(w.history()), 6)                      # sqocam lines, backlog included
-        self.assertIn("ball speed 1.85 m/s", si.sqocam_text(w.history(), 9010.5))
-        self.assertEqual(si.sqocam_text(w.history(), 9015.0), "")  # nothing logged after that
+        self.assertIn("ball speed 1.85 m/s", device.sqocam_text(w.history(), 9010.5))
+        self.assertEqual(device.sqocam_text(w.history(), 9015.0), "")  # nothing logged after that
 
     @unittest.skipUnless(os.name == "posix" and all(shutil.which(t) for t in ("sh", "tail", "ls")),
                          "needs a POSIX sh/tail/ls (MSYS on Windows can't clean up the tail)")
@@ -239,7 +242,7 @@ class DeviceCommandsAreReadOnly(unittest.TestCase):
         log = os.path.join(tmp, "messages").replace("\\", "/")
         with open(log, "w") as fh:
             fh.write("old line before arming\n")
-        follow = si.FOLLOW_LOG.replace("/var/log/messages", log)
+        follow = device.FOLLOW_LOG.replace("/var/log/messages", log)
         p = subprocess.Popen(["sh", "-c", follow], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              text=True, start_new_session=True)
 
@@ -275,18 +278,18 @@ class DeviceCommandsAreReadOnly(unittest.TestCase):
 class Files(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._shots = si.SHOTS_DIR
-        si.SHOTS_DIR = self.tmp
+        self._shots = shots.SHOTS_DIR
+        shots.SHOTS_DIR = self.tmp
 
     def tearDown(self):
-        si.SHOTS_DIR = self._shots
+        shots.SHOTS_DIR = self._shots
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_prune_keeps_newest(self):
         names = [f"20261011_1400{i:02d}_r1_shot_cam0" for i in range(8)]
         for n in names:
             os.makedirs(os.path.join(self.tmp, n))
-        si.prune_captures(keep=5)
+        shots.prune_captures(keep=5)
         self.assertEqual(sorted(os.listdir(self.tmp)), names[-5:])
 
     def test_save_load_display_payload(self):
@@ -302,17 +305,17 @@ class Files(unittest.TestCase):
         r2 = {"board": "r2", "cams": [0], "w": w, "h": h, "fps": 250.0,
               "idxs": [10, 11, 12], "impact": 11, "offset_ms": [-4.0, 0.0, 4.0],
               "frames": {0: [bytes(range(8)), bytes(range(8, 16)), bytes(range(16, 24))]}}
-        with mock.patch.object(si, "DISPLAY_DENOISE", False), \
-                mock.patch.object(si, "DISPLAY_ENHANCE", False), \
-                mock.patch.object(si, "DISPLAY_CROP", "left"), \
-                mock.patch.object(si, "DISPLAY_TRIM_FRONT", 0.25), \
-                mock.patch.object(si, "DISPLAY_TRIM_BACK", 0.25):
-            d = si.save_shot([r1, r2], "info")
+        with mock.patch.object(imaging, "DISPLAY_DENOISE", False), \
+                mock.patch.object(imaging, "DISPLAY_ENHANCE", False), \
+                mock.patch.object(imaging, "DISPLAY_CROP", "left"), \
+                mock.patch.object(imaging, "DISPLAY_TRIM_FRONT", 0.25), \
+                mock.patch.object(imaging, "DISPLAY_TRIM_BACK", 0.25):
+            d = shots.save_shot([r1, r2], "info")
             self.assertTrue(os.path.basename(d).endswith("_shot_r1+r2"))
-            loaded = si.load_shot(d)
+            loaded = shots.load_shot(d)
             self.assertEqual([s["board"] for s in loaded], ["r1", "r2"])
             self.assertEqual(loaded[0]["frames"][0][0], r1["frames"][0][0])
-            header, data = si.overlay_payload(d, "info")
+            header, data = web.overlay_payload(d, "info")
         g1, g2 = header["segments"]
         # r1: a quarter trimmed off each end -> buffers 255, 0; left half; cams stacked
         self.assertEqual((g1["w"], g1["h"], g1["n"], g1["impact"]), (2, 4, 2, 1))
@@ -332,10 +335,10 @@ class Files(unittest.TestCase):
               "impact": 2, "frames": {0: [bytes([10]) * 12, bytes([77]) * 12, bytes([10]) * 12]}}
         r2 = {"board": "r2", "cams": [0], "w": 4, "h": 3, "fps": 250.0, "idxs": [8, 9],
               "impact": 9, "frames": {0: [bytes(12), bytes([200]) * 12]}}
-        with mock.patch.object(si, "DISPLAY_DENOISE", False), \
-                mock.patch.object(si, "DISPLAY_ENHANCE", False):
-            d = si.save_shot([r1, r2])
-            path = si.write_impact_snapshot(d)
+        with mock.patch.object(imaging, "DISPLAY_DENOISE", False), \
+                mock.patch.object(imaging, "DISPLAY_ENHANCE", False):
+            d = shots.save_shot([r1, r2])
+            path = imaging.write_impact_snapshot(d)
         with open(path, "rb") as fh:
             png = fh.read()
         w, h = struct.unpack(">II", png[16:24])
@@ -350,16 +353,16 @@ class Files(unittest.TestCase):
         os.makedirs(d)
         w, h = 4, 2
         for b in (5, 6):
-            si.write_pgm(os.path.join(d, f"cam0_{b:03d}.pgm"), w, h, bytes([b]) * (w * h))
+            shots.write_pgm(os.path.join(d, f"cam0_{b:03d}.pgm"), w, h, bytes([b]) * (w * h))
         with open(os.path.join(d, "meta.json"), "w") as fh:
             json.dump({"board": "r1", "w": w, "h": h, "idxs": [5, 6], "cams": [0], "impact": 6,
                        "offset_ms": [-2.0, 0.0], "fps": 500.0}, fh)
-        (seg,) = si.load_shot(d)
+        (seg,) = shots.load_shot(d)
         self.assertEqual((seg["board"], seg["impact"], seg["frames"][0][1][0]), ("r1", 6, 6))
 
     def test_png_writer(self):
         path = os.path.join(self.tmp, "t.png")
-        si.write_png(path, 3, 2, bytes(range(6)))
+        imaging.write_png(path, 3, 2, bytes(range(6)))
         with open(path, "rb") as fh:
             png = fh.read()
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
@@ -371,20 +374,21 @@ class Crop(unittest.TestCase):
     def test_left_half(self):
         w, h = 6, 2
         f = bytes(range(12))
-        x0, x1 = si.crop_columns(w, "left")
+        x0, x1 = imaging.crop_columns(w, "left")
         self.assertEqual((x0, x1), (0, 3))
-        self.assertEqual(si.crop_frame(f, w, h, x0, x1), bytes([0, 1, 2, 6, 7, 8]))
-        self.assertEqual(si.crop_frame(f, w, h, *si.crop_columns(w, "right")), bytes([3, 4, 5, 9, 10, 11]))
-        self.assertIs(si.crop_frame(f, w, h, *si.crop_columns(w, "full")), f)
+        self.assertEqual(imaging.crop_frame(f, w, h, x0, x1), bytes([0, 1, 2, 6, 7, 8]))
+        self.assertEqual(imaging.crop_frame(f, w, h, *imaging.crop_columns(w, "right")),
+                         bytes([3, 4, 5, 9, 10, 11]))
+        self.assertIs(imaging.crop_frame(f, w, h, *imaging.crop_columns(w, "full")), f)
 
 
 class BallCrop(unittest.TestCase):
     def test_window_is_centred_and_padded_past_the_edges(self):
         f = bytes(range(12))                                     # 6x2 frame
-        self.assertEqual(si.crop_window(f, 6, 2, 3, 1, 4, 2), bytes([1, 2, 3, 4, 7, 8, 9, 10]))
-        self.assertEqual(si.crop_window(f, 6, 2, 0, 1, 4, 2), bytes([0, 0, 0, 1, 0, 0, 6, 7]))
-        self.assertEqual(si.crop_window(f, 6, 2, 6, 1, 4, 2), bytes([4, 5, 0, 0, 10, 11, 0, 0]))
-        self.assertEqual(si.crop_window(f, 6, 2, -50, 1, 4, 2), bytes(8))
+        self.assertEqual(imaging.crop_window(f, 6, 2, 3, 1, 4, 2), bytes([1, 2, 3, 4, 7, 8, 9, 10]))
+        self.assertEqual(imaging.crop_window(f, 6, 2, 0, 1, 4, 2), bytes([0, 0, 0, 1, 0, 0, 6, 7]))
+        self.assertEqual(imaging.crop_window(f, 6, 2, 6, 1, 4, 2), bytes([4, 5, 0, 0, 10, 11, 0, 0]))
+        self.assertEqual(imaging.crop_window(f, 6, 2, -50, 1, 4, 2), bytes(8))
 
     def scene(self, ball=None, stripe=False, shaft=False):
         """Bright floor (like the grey-carpet room) with optional ball, a long flat
@@ -406,10 +410,10 @@ class BallCrop(unittest.TestCase):
         return bytes(f)
 
     def test_finds_the_ball_not_the_floor_stripe_or_shaft(self):
-        x, y = si.ball_blob(self.scene(ball=(195, 134), stripe=True, shaft=True), W, H)
+        x, y = imaging.ball_blob(self.scene(ball=(195, 134), stripe=True, shaft=True), W, H)
         self.assertLess(abs(x - 195), 4)
         self.assertLess(abs(y - 134), 4)
-        self.assertIsNone(si.ball_blob(self.scene(stripe=True, shaft=True), W, H))
+        self.assertIsNone(imaging.ball_blob(self.scene(stripe=True, shaft=True), W, H))
 
     def test_low_camera_sees_a_flat_ball_and_it_still_counts(self):
         # the bottom camera sees the resting ball ~4.5x wider than tall (72x16 px);
@@ -419,20 +423,20 @@ class BallCrop(unittest.TestCase):
             for x in range(300, 372):
                 if ((x - 336) / 36) ** 2 + ((y - 134) / 8) ** 2 <= 1:
                     f[y * W + x] = 230
-        x, y = si.ball_blob(bytes(f), W, H)
+        x, y = imaging.ball_blob(bytes(f), W, H)
         self.assertLess(abs(x - 336), 4)
         self.assertLess(abs(y - 134), 4)
 
     def test_crop_starts_on_the_resting_ball_when_it_isnt_tracked_at_first(self):
         # opening frames: no ball the tracker accepts; later, a blob far to the left
         frames = [frame(0, ball=None)] * 3 + [frame(1, ball=(60, 120))] * 3
-        self.assertLess(si.ball_path(frames, W, H)[0][0], 100)              # the old snap
-        self.assertEqual(si.ball_path(frames, W, H, rest=(336, 134))[0], (336, 134))
+        self.assertLess(imaging.ball_path(frames, W, H)[0][0], 100)              # the old snap
+        self.assertEqual(imaging.ball_path(frames, W, H, rest=(336, 134))[0], (336, 134))
 
     def test_path_fills_frames_without_a_ball(self):
         frames = [frame(0, ball=None), frame(1, ball=(400, 120)), frame(2, ball=None),
                   frame(3, ball=(500, 120)), frame(0, ball=None)]
-        xs = [round(p[0]) for p in si.ball_path(frames, W, H)]
+        xs = [round(p[0]) for p in imaging.ball_path(frames, W, H)]
         # held before the first sighting, interpolated between, held after the
         # last (not panned off into black); then lightly smoothed
         self.assertTrue(xs[0] <= xs[1] <= xs[2] <= xs[3] <= xs[4], xs)
@@ -447,12 +451,12 @@ class BallCrop(unittest.TestCase):
         seg = {"board": "r2", "cams": [0], "w": W, "h": H, "fps": 250.0,
                "idxs": [0, 1, 2], "impact": 1, "frames": {0: [bytes(W * H)] * 3}}
         centres = []
-        with mock.patch.object(si, "load_shot", return_value=[seg]), \
-                mock.patch.object(si, "ball_path", return_value=[(400, 120), (450, 118), (520, 115)]), \
-                mock.patch.object(si, "crop_window",
+        with mock.patch.object(imaging, "load_shot", return_value=[seg]), \
+                mock.patch.object(imaging, "ball_path", return_value=[(400, 120), (450, 118), (520, 115)]), \
+                mock.patch.object(imaging, "crop_window",
                                   side_effect=lambda f, w, h, x, y, cw, ch: centres.append((x, y)) or f), \
-                mock.patch.object(si, "DISPLAY_CROP", mode):
-            si.display_segments("shot")
+                mock.patch.object(imaging, "DISPLAY_CROP", mode):
+            imaging.display_segments("shot")
         return centres
 
     def test_default_crop_is_centred_on_the_start_and_holds_still(self):
@@ -465,16 +469,16 @@ class BallCrop(unittest.TestCase):
 class Enhance(unittest.TestCase):
     def test_dark_clip_shadows_are_lifted_white_stays_white(self):
         dark = [bytes([8] * 50 + [14] * 100 + [40] * 40 + [255] * 10) * 10]   # median 14, like r1
-        curve = si.tone_curve(dark)
+        curve = imaging.tone_curve(dark)
         self.assertEqual(curve[8], 0)            # black point
-        self.assertAlmostEqual(curve[14], si.TONE_MEDIAN, delta=3)
+        self.assertAlmostEqual(curve[14], imaging.TONE_MEDIAN, delta=3)
         self.assertGreater(curve[40], 100)       # the club's dark side becomes visible
         self.assertEqual(curve[255], 255)
         self.assertEqual(list(curve), sorted(curve))   # monotonic: nothing swaps brightness
 
     def test_bright_clip_is_never_darkened(self):
         bright = [bytes([20] * 10 + [120] * 180 + [250] * 10) * 10]
-        curve = si.tone_curve(bright)
+        curve = imaging.tone_curve(bright)
         self.assertTrue(all(curve[v] >= v - 20 for v in range(20, 256)))   # only the black point moves
         self.assertGreaterEqual(curve[120], 120 - 20)
 
@@ -485,12 +489,12 @@ class Enhance(unittest.TestCase):
         club = bytearray(turf)
         club[w + 3] = 60                       # one bright club edge passing over a 14
         frames[4] = bytes(club)
-        still, moving = si.tone_curves(frames)
+        still, moving = imaging.tone_curves(frames)
         self.assertLess(still[14], moving[14])
-        out = si.enhance(frames, w, h, parallel=False)[4]
-        flat = si.sharpen(turf, w, h)
+        out = imaging.enhance(frames, w, h, parallel=False)[4]
+        flat = imaging.sharpen(turf, w, h)
         self.assertEqual(out[w], still[flat[w]])     # turf: the gentle curve
-        self.assertEqual(out[w + 3], moving[si.sharpen(frames[4], w, h)[w + 3]])   # club: the full lift
+        self.assertEqual(out[w + 3], moving[imaging.sharpen(frames[4], w, h)[w + 3]])   # club: the full lift
         self.assertGreater(out[w + 3] / max(1, out[w + 4]), moving[60] / moving[14])   # stands out more
 
     def test_turf_the_ball_leaves_behind_is_not_lifted_into_a_ghost(self):
@@ -502,22 +506,22 @@ class Enhance(unittest.TestCase):
         for x in range(100, 140):
             with_ball[w + x] = 200
         frames = [bytes(with_ball)] * 6 + [turf] * 3
-        still, _ = si.tone_curves(frames)
-        out = si.enhance(frames, w, h, parallel=False)[8]
-        self.assertEqual(out[w + 120], still[si.sharpen(turf, w, h)[w + 120]])
+        still, _ = imaging.tone_curves(frames)
+        out = imaging.enhance(frames, w, h, parallel=False)[8]
+        self.assertEqual(out[w + 120], still[imaging.sharpen(turf, w, h)[w + 120]])
 
     def test_single_frame_without_background_counts_as_moving(self):
         f = bytes([8, 14, 40, 255] * 6)
-        curves = si.tone_curves([f])
-        self.assertEqual(si.enhance([f], 4, 6, curves, parallel=False)[0],
-                         si.sharpen(f, 4, 6).translate(curves[1]))
+        curves = imaging.tone_curves([f])
+        self.assertEqual(imaging.enhance([f], 4, 6, curves, parallel=False)[0],
+                         imaging.sharpen(f, 4, 6).translate(curves[1]))
 
     def test_sharpen_crisps_edges_but_leaves_grain(self):
         w, h = 8, 5
         grain = bytes([20, 22, 20, 21, 19, 20, 22, 20] * h)   # +-2 levels: under the threshold
-        self.assertEqual(si.sharpen(grain, w, h), grain)
+        self.assertEqual(imaging.sharpen(grain, w, h), grain)
         edge = bytes(([20] * 4 + [80] * 4) * h)               # dark | bright
-        out = si.sharpen(edge, w, h)
+        out = imaging.sharpen(edge, w, h)
         self.assertLess(out[2 * w + 3], 20)                   # dark side of the edge gets darker
         self.assertGreater(out[2 * w + 4], 80)                # bright side brighter
         self.assertEqual(out[2 * w + 0], 20)                  # flat areas untouched
@@ -532,9 +536,10 @@ class Settings(unittest.TestCase):
         from unittest import mock
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, "square_impact.json")
-        self.saved = {s["attr"]: getattr(si, s["attr"]) for s in si.SETTINGS if s["attr"]}
-        self.patches = [mock.patch.object(si, "CONFIG_PATH", self.path),
-                        mock.patch.dict(si.CONFIG, {"file": {}, "cli": {}, "warnings": []})]
+        self.saved = {s["attr"]: getattr(settings.setting_owner(s["attr"]), s["attr"])
+                      for s in settings.SETTINGS if s["attr"]}
+        self.patches = [mock.patch.object(settings, "CONFIG_PATH", self.path),
+                        mock.patch.dict(settings.CONFIG, {"file": {}, "cli": {}, "warnings": []})]
         for p in self.patches:
             p.start()
 
@@ -542,7 +547,7 @@ class Settings(unittest.TestCase):
         for p in self.patches:
             p.stop()
         for attr, v in self.saved.items():   # settings are module globals: put them back
-            setattr(si, attr, v)
+            setattr(settings.setting_owner(attr), attr, v)
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def write(self, obj):
@@ -554,42 +559,43 @@ class Settings(unittest.TestCase):
             return json.load(fh)
 
     def test_schema_defaults_match_the_code(self):
-        for s in si.SETTINGS:
+        for s in settings.SETTINGS:
             if s["attr"]:
                 self.assertEqual(s["default"], self.saved[s["attr"]], s["key"])
-            si.coerce_setting(s["key"], s["default"])   # every default passes its own limits
+            settings.coerce_setting(s["key"], s["default"])   # every default passes its own limits
 
     def test_file_overrides_defaults_and_command_line_overrides_file(self):
         self.write({"crop": "full", "pad": 20, "sharpen_amount": 0.5})
-        self.assertEqual(si.load_settings({"pad": 25}), [])
-        self.assertEqual((si.DISPLAY_CROP, si.CAPTURE_PAD, si.SHARPEN_AMOUNT), ("full", 25, 0.5))
-        self.assertEqual(si.setting("trim_front"), 0.2)   # untouched: the default
+        self.assertEqual(settings.load_settings({"pad": 25}), [])
+        self.assertEqual((imaging.DISPLAY_CROP, capture.CAPTURE_PAD, imaging.SHARPEN_AMOUNT),
+                         ("full", 25, 0.5))
+        self.assertEqual(settings.setting("trim_front"), 0.2)   # untouched: the default
 
     def test_bad_entries_are_reported_and_ignored(self):
         self.write({"pad": "lots", "crop": "sideways", "tone_median": 999, "colour": "red", "denoise": True})
-        warnings = si.load_settings()
+        warnings = settings.load_settings()
         self.assertEqual(len(warnings), 4)
-        self.assertEqual(si.CAPTURE_PAD, 30)
-        self.assertTrue(si.DISPLAY_DENOISE)                # the valid one still applies
+        self.assertEqual(capture.CAPTURE_PAD, 30)
+        self.assertTrue(imaging.DISPLAY_DENOISE)                # the valid one still applies
         self.write("{ not json")
-        self.assertEqual(len(si.load_settings()), 1)
-        self.assertEqual(si.DISPLAY_DENOISE, si.SETTING["denoise"]["default"])
+        self.assertEqual(len(settings.load_settings()), 1)
+        self.assertEqual(imaging.DISPLAY_DENOISE, settings.SETTING["denoise"]["default"])
 
     def test_save_validates_then_writes_and_applies(self):
         self.write({"comment": "kept", "pad": 20})
-        self.assertIn("pad", si.save_settings({"pad": 500, "crop": "full"}))   # nothing written
+        self.assertIn("pad", settings.save_settings({"pad": 500, "crop": "full"}))   # nothing written
         self.assertEqual(self.read(), {"comment": "kept", "pad": 20})
-        self.assertEqual(si.save_settings({"pad": None, "crop": "full", "gain": "1.5"}), {})
+        self.assertEqual(settings.save_settings({"pad": None, "crop": "full", "gain": "1.5"}), {})
         self.assertEqual(self.read(), {"comment": "kept", "crop": "full", "gain": 1.5})
-        self.assertEqual(si.DISPLAY_CROP, "full")
-        self.assertEqual(si.page_config()["gain"], 1.5)
+        self.assertEqual(imaging.DISPLAY_CROP, "full")
+        self.assertEqual(settings.page_config()["gain"], 1.5)
         self.assertFalse(os.path.exists(self.path + ".tmp"))
 
     def test_settings_page_and_api(self):
         import urllib.error
         import urllib.request
-        ov = si.Overlay()
-        srv = si.serve_overlay(ov, 0)
+        ov = web.Overlay()
+        srv = web.serve_overlay(ov, 0)
         port = srv.server_address[1]
         base = f"http://127.0.0.1:{port}"   # (localhost tries IPv6 first: slow on Windows)
 
@@ -611,7 +617,7 @@ class Settings(unittest.TestCase):
                 self.assertIn(b"square_impact settings", r.read())
             with urllib.request.urlopen(base + "/api/settings", timeout=5) as r:
                 state = json.loads(r.read())
-            self.assertEqual({s["key"] for s in state["settings"]}, set(si.SETTING))
+            self.assertEqual({s["key"] for s in state["settings"]}, set(settings.SETTING))
             # a form or page from another site can't change settings
             self.assertEqual(post({"crop": "full"}, ctype="text/plain")[0], 403)
             self.assertEqual(post({"crop": "full"}, origin="http://evil.example")[0], 403)
@@ -621,7 +627,7 @@ class Settings(unittest.TestCase):
             code, state = post({"crop": "full", "fps": 12}, origin=base)
             self.assertEqual(code, 200)
             self.assertEqual(self.read(), {"crop": "full", "fps": 12})
-            self.assertEqual(si.DISPLAY_CROP, "full")
+            self.assertEqual(imaging.DISPLAY_CROP, "full")
             self.assertEqual(ov.config_seq, 1)               # open overlay pages reload
             with urllib.request.urlopen(base + "/", timeout=5) as r:
                 self.assertIn(b'"fps": 12', r.read())        # the page's defaults
@@ -638,9 +644,9 @@ class Release(unittest.TestCase):
         root = os.path.join(os.path.dirname(__file__), "..")
         with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as fh:
             project = re.search(r'^version = "(.*)"$', fh.read(), re.M)
-        with open(os.path.join(root, "square_impact.py"), encoding="utf-8") as fh:
+        with open(os.path.join(root, "square_impact", "__init__.py"), encoding="utf-8") as fh:
             code = re.search(r'^VERSION = "(.*)"$', fh.read(), re.M)
-        self.assertTrue(code, 'square_impact.py needs a line exactly like VERSION = "1.2.3"')
+        self.assertTrue(code, 'square_impact/__init__.py needs a line exactly like VERSION = "1.2.3"')
         self.assertTrue(project, 'pyproject.toml needs a line exactly like version = "1.2.3"')
         self.assertEqual(code[1], si.VERSION)
         self.assertEqual(project[1], si.VERSION)
@@ -676,17 +682,17 @@ class Homebrew(unittest.TestCase):
         self.assertEqual(set(f.ZIPS.values()),
                          {"square_impact-macos-arm64.zip", "square_impact-macos-x64.zip",
                           "square_impact-linux-x64.zip"})
-        self.assertEqual(f.REPO, si.REPO)
+        self.assertEqual(f.REPO, cli.REPO)
 
     def test_homebrew_install_keeps_data_in_the_user_folder_and_lets_brew_update(self):
         import contextlib
         import io
         from unittest import mock
-        with mock.patch.object(si, "FROZEN", True), mock.patch.object(si, "HOMEBREW", True):
-            notice = si.update_notice({"tag": "99.0.0", "url": "u"})
+        with mock.patch.object(cli, "FROZEN", True), mock.patch.object(cli, "HOMEBREW", True):
+            notice = cli.update_notice({"tag": "99.0.0", "url": "u"})
             self.assertIn("brew upgrade square_impact", notice)
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
-                si.self_update()
+                cli.self_update()
             self.assertIn("brew upgrade", str(e.exception))
 
 
@@ -701,19 +707,19 @@ class Platforms(unittest.TestCase):
         names = set()
         for windows, macos, machine in ((True, False, "AMD64"), (False, True, "arm64"),
                                         (False, True, "x86_64"), (False, False, "x86_64")):
-            with mock.patch.object(si, "WINDOWS", windows), mock.patch.object(si, "MACOS", macos), \
+            with mock.patch.object(cli, "WINDOWS", windows), mock.patch.object(cli, "MACOS", macos), \
                     mock.patch("platform.machine", return_value=machine):
-                names.add(si.release_platform())
+                names.add(cli.release_platform())
         self.assertEqual(names, {"windows", "macos-arm64", "macos-x64", "linux-x64"})
         self.assertEqual(built, names)
 
     def test_data_dir_per_platform(self):
         from unittest import mock
-        with mock.patch.object(si, "WINDOWS", False), mock.patch.object(si, "MACOS", True):
-            self.assertTrue(si.data_dir().endswith(os.path.join("Application Support", "square_impact")))
-        with mock.patch.object(si, "WINDOWS", False), mock.patch.object(si, "MACOS", False), \
+        with mock.patch.object(common, "WINDOWS", False), mock.patch.object(common, "MACOS", True):
+            self.assertTrue(common.data_dir().endswith(os.path.join("Application Support", "square_impact")))
+        with mock.patch.object(common, "WINDOWS", False), mock.patch.object(common, "MACOS", False), \
                 mock.patch.dict(os.environ, {"XDG_DATA_HOME": "/xdg"}):
-            self.assertEqual(si.data_dir(), os.path.join("/xdg", "square_impact"))
+            self.assertEqual(common.data_dir(), os.path.join("/xdg", "square_impact"))
 
 
 class SettingsInEveryMode(unittest.TestCase):
@@ -727,9 +733,9 @@ class SettingsInEveryMode(unittest.TestCase):
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         out = io.StringIO()
-        with mock.patch.object(si, "OVERLAY_PORT", port), contextlib.redirect_stdout(out):
-            si.start_settings_server()
-            si.start_settings_server()   # port now taken (as by a running obs): no crash
+        with mock.patch.object(settings, "OVERLAY_PORT", port), contextlib.redirect_stdout(out):
+            web.start_settings_server()
+            web.start_settings_server()   # port now taken (as by a running obs): no crash
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/settings", timeout=5) as r:
                 self.assertEqual(r.status, 200)
         self.assertIn(f"localhost:{port}/settings", out.getvalue())
@@ -746,11 +752,11 @@ class SettingsPreview(unittest.TestCase):
         r1 = {"board": "r1", "cams": [0], "w": W, "h": H, "fps": 500.0,
               "idxs": list(range(12)), "impact": 6,
               "frames": {0: shot_frames(contact=6, n=12, speed=20)}}
-        self.patches = [mock.patch.object(si, "SHOTS_DIR", self.dir),
-                        mock.patch.object(si, "KEEP_CAPTURES", 50)]
+        self.patches = [mock.patch.object(shots, "SHOTS_DIR", self.dir),
+                        mock.patch.object(shots, "KEEP_CAPTURES", 50)]
         for p in self.patches:
             p.start()
-        self.name = os.path.basename(si.save_shot([r1], "info"))
+        self.name = os.path.basename(shots.save_shot([r1], "info"))
 
     def tearDown(self):
         for p in self.patches:
@@ -758,19 +764,19 @@ class SettingsPreview(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_preview_renders_with_unsaved_values_and_leaves_settings_alone(self):
-        self.assertEqual(si.saved_shots(), [self.name])
-        header, data = si.preview_payload(self.name, {"crop": "full", "enhance": False, "fps": 99})
+        self.assertEqual(shots.saved_shots(), [self.name])
+        header, data = web.preview_payload(self.name, {"crop": "full", "enhance": False, "fps": 99})
         seg = header["segments"][0]
         self.assertEqual((seg["w"], seg["h"]), (W, H))                  # full frame, not the ball crop
         self.assertEqual(len(data), seg["n"] * W * H)
-        self.assertEqual((si.DISPLAY_CROP, si.DISPLAY_ENHANCE), ("ball", True))   # nothing changed
-        header, _ = si.preview_payload(self.name, {"crop": None})       # None: the default
-        self.assertEqual(header["segments"][0]["w"], si.BALL_CROP[0])
+        self.assertEqual((imaging.DISPLAY_CROP, imaging.DISPLAY_ENHANCE), ("ball", True))   # nothing changed
+        header, _ = web.preview_payload(self.name, {"crop": None})       # None: the default
+        self.assertEqual(header["segments"][0]["w"], imaging.BALL_CROP[0])
 
     def test_preview_rejects_unknown_shots_and_bad_values(self):
         for name, edits in (("../../etc", {}), ("nope", {}), (self.name, {"crop": "sideways"})):
             with self.assertRaises(ValueError):
-                si.preview_payload(name, edits)
+                web.preview_payload(name, edits)
 
 
 class TrimClip(unittest.TestCase):
@@ -781,7 +787,7 @@ class TrimClip(unittest.TestCase):
                 "motion": [[0] + [i % 7 for i in range(1, n)]]}
 
     def test_drops_first_20_percent(self):
-        m = si.trim_clip(self.clip_meta(), front=0.2)
+        m = imaging.trim_clip(self.clip_meta(), front=0.2)
         self.assertEqual(len(m["idxs"]), 49)              # 12 of 61 frames dropped
         self.assertEqual(m["idxs"][0], 212)
         self.assertEqual(m["idxs"].index(m["impact"]), 18)
@@ -790,25 +796,25 @@ class TrimClip(unittest.TestCase):
         self.assertEqual(m["motion"][0][0], 0)
 
     def test_drops_last_20_percent(self):
-        m = si.trim_clip(self.clip_meta(), back=0.2)
+        m = imaging.trim_clip(self.clip_meta(), back=0.2)
         self.assertEqual(len(m["idxs"]), 49)
         self.assertEqual(m["idxs"][-1], (200 + 48) % 256)
         self.assertEqual(m["offset_ms"][-1], 36.0)
         self.assertEqual(len(m["motion"][0]), 49)
 
     def test_default_display_trim_both_ends(self):
-        m = si.trim_clip(self.clip_meta(), 0.2, 0.2)
+        m = imaging.trim_clip(self.clip_meta(), 0.2, 0.2)
         self.assertEqual(len(m["idxs"]), 37)              # 18 before, contact, 18 after
         self.assertEqual(m["idxs"].index(m["impact"]), 18)
         self.assertEqual((m["offset_ms"][0], m["offset_ms"][-1]), (-36.0, 36.0))
 
     def test_never_trims_away_contact(self):
-        m = si.trim_clip(self.clip_meta(), 0.9, 0.9)
+        m = imaging.trim_clip(self.clip_meta(), 0.9, 0.9)
         self.assertEqual(m["idxs"], [m["impact"]])
 
     def test_zero_keeps_everything(self):
         meta = self.clip_meta()
-        self.assertIs(si.trim_clip(meta, 0, 0), meta)
+        self.assertIs(imaging.trim_clip(meta, 0, 0), meta)
 
 
 class BoardLoopSelfHealing(unittest.TestCase):
@@ -840,15 +846,15 @@ class BoardLoopSelfHealing(unittest.TestCase):
             def close(self):
                 pass
 
-        patches = [mock.patch.object(si, "LogWatcher", FakeWatcher),
-                   mock.patch.object(si, "omni_connected", side_effect=connected),
-                   mock.patch.object(si.time, "sleep")]
+        patches = [mock.patch.object(capture, "LogWatcher", FakeWatcher),
+                   mock.patch.object(capture, "omni_connected", side_effect=connected),
+                   mock.patch.object(time, "sleep")]
         if clock:
-            patches.append(mock.patch.object(si.time, "time", side_effect=clock))
+            patches.append(mock.patch.object(time, "time", side_effect=clock))
         for p in patches:
             p.start()
         try:
-            si.board_loop({"board": board, "serial": "x"}, [0], 30, q, stop)
+            capture.board_loop({"board": board, "serial": "x"}, [0], 30, q, stop)
         finally:
             for p in patches:
                 p.stop()
@@ -880,9 +886,9 @@ class SpinBoard(unittest.TestCase):
 
     def test_newest_buffer_from_the_log(self):
         # the real test shot: frame 2501 at 7614.289, stop 2.593 s later -> frame 3149 -> buffer 77
-        self.assertEqual(si.r2_newest_buffer(self.LOG, 7617.477, 250.0156, 128), 77)
-        self.assertIsNone(si.r2_newest_buffer(self.LOG[2:3], 7617.477, 250.0156, 128))  # no counter
-        self.assertIsNone(si.r2_newest_buffer(self.LOG[:2], 7617.477, 250.0156, 128))   # no stop
+        self.assertEqual(capture.r2_newest_buffer(self.LOG, 7617.477, 250.0156, 128), 77)
+        self.assertIsNone(capture.r2_newest_buffer(self.LOG[2:3], 7617.477, 250.0156, 128))  # no counter
+        self.assertIsNone(capture.r2_newest_buffer(self.LOG[:2], 7617.477, 250.0156, 128))   # no stop
 
     def burst_frames(self, n, lit):
         dark = bytes([11]) * 2000
@@ -896,7 +902,7 @@ class SpinBoard(unittest.TestCase):
         bufs = [(100 + p) % 128 for p in range(64)]
         cap = {"frames": {0: self.burst_frames(64, range(30, 38))}, "buffers": bufs,
                "ordered": True, "t_shot": 0, "t_fetched": 1}
-        seg, _ = si.r2_segment(self.lay(), cap)
+        seg, _ = capture.r2_segment(self.lay(), cap)
         self.assertEqual(seg["idxs"], [bufs[p] for p in range(28, 40)])  # burst +-2
         self.assertEqual(seg["impact"], bufs[30])
         self.assertEqual(seg["offset_ms"][2], 0.0)
@@ -905,15 +911,15 @@ class SpinBoard(unittest.TestCase):
         lit = {126, 127, 0, 1, 2}
         cap = {"frames": {0: self.burst_frames(128, lit)}, "buffers": list(range(128)),
                "ordered": False, "t_shot": 0, "t_fetched": 1}
-        seg, _ = si.r2_segment(self.lay(), cap)
+        seg, _ = capture.r2_segment(self.lay(), cap)
         self.assertEqual(seg["idxs"], [124, 125, 126, 127, 0, 1, 2, 3, 4])
         self.assertEqual(seg["impact"], 126)
 
     def test_no_strobe_is_ignored(self):
         cap = {"frames": {0: self.burst_frames(64, [])}, "buffers": list(range(64)),
                "ordered": True, "t_shot": 0, "t_fetched": 1}
-        with self.assertRaises(si.NoBall):
-            si.r2_segment(self.lay(), cap)
+        with self.assertRaises(capture.NoBall):
+            capture.r2_segment(self.lay(), cap)
 
 
 class ShotManager(unittest.TestCase):
@@ -936,13 +942,14 @@ class ShotManager(unittest.TestCase):
             saved.append([s["board"] for s in segs])
             return "dir"
 
-        with mock.patch.object(si, "connected_boards", return_value={b: b for b in boards}), \
-                mock.patch.object(si, "device_layout", side_effect=lambda s: {"board": s, "serial": s}), \
-                mock.patch.object(si, "board_loop", fake_loop), \
-                mock.patch.object(si, "save_shot", fake_save), \
-                mock.patch.object(si, "write_impact_snapshot"), \
-                mock.patch.object(si, "write_sheets"):
-            out = si.shot_manager([0], 30, lambda *m: emitted.append(m), stop, once=True)
+        with mock.patch.object(capture, "connected_boards", return_value={b: b for b in boards}), \
+                mock.patch.object(capture, "device_layout",
+                                  side_effect=lambda s: {"board": s, "serial": s}), \
+                mock.patch.object(capture, "board_loop", fake_loop), \
+                mock.patch.object(capture, "save_shot", fake_save), \
+                mock.patch.object(capture, "write_impact_snapshot"), \
+                mock.patch.object(capture, "write_sheets"):
+            out = capture.shot_manager([0], 30, lambda *m: emitted.append(m), stop, once=True)
         stop.set()
         return out, saved, emitted
 
@@ -958,7 +965,7 @@ class ShotManager(unittest.TestCase):
         t = time.time()
         out, saved, _ = self.run_manager(["r2"])
         self.assertEqual(saved, [["r2"]])
-        self.assertLess(time.time() - t, si.PAIR_WINDOW)   # didn't wait for a partner
+        self.assertLess(time.time() - t, capture.PAIR_WINDOW)   # didn't wait for a partner
 
 
 class UpdateCheck(unittest.TestCase):
@@ -966,12 +973,12 @@ class UpdateCheck(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._cache, self._version = si.UPDATE_CACHE, si.VERSION
-        si.UPDATE_CACHE = os.path.join(self.tmp, "update_check.json")
-        si.VERSION = "0.2.0"
+        self._cache, self._version = cli.UPDATE_CACHE, cli.VERSION
+        cli.UPDATE_CACHE = os.path.join(self.tmp, "update_check.json")
+        cli.VERSION = "0.2.0"
 
     def tearDown(self):
-        si.UPDATE_CACHE, si.VERSION = self._cache, self._version
+        cli.UPDATE_CACHE, cli.VERSION = self._cache, self._version
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def fake_github(self, tag=None, error=None):
@@ -994,55 +1001,55 @@ class UpdateCheck(unittest.TestCase):
         return calls
 
     def test_parse_version(self):
-        self.assertEqual(si.parse_version("v1.2.3"), (1, 2, 3))
-        self.assertEqual(si.parse_version("0.10.0"), (0, 10, 0))
-        self.assertEqual(si.parse_version("1.2.3-rc1"), (1, 2, 3))
-        self.assertIsNone(si.parse_version("nightly"))
-        self.assertIsNone(si.parse_version(None))
+        self.assertEqual(cli.parse_version("v1.2.3"), (1, 2, 3))
+        self.assertEqual(cli.parse_version("0.10.0"), (0, 10, 0))
+        self.assertEqual(cli.parse_version("1.2.3-rc1"), (1, 2, 3))
+        self.assertIsNone(cli.parse_version("nightly"))
+        self.assertIsNone(cli.parse_version(None))
 
     def test_notice_only_when_newer(self):
-        self.assertIn("0.2.0 -> 0.10.0", si.update_notice({"tag": "v0.10.0", "url": "u"}))
-        self.assertIsNone(si.update_notice({"tag": "v0.2.0", "url": "u"}))
-        self.assertIsNone(si.update_notice({"tag": "v0.0.2", "url": "u"}))   # older
-        self.assertIsNone(si.update_notice({"tag": "latest", "url": "u"}))   # not a version
-        self.assertIsNone(si.update_notice(None))
+        self.assertIn("0.2.0 -> 0.10.0", cli.update_notice({"tag": "v0.10.0", "url": "u"}))
+        self.assertIsNone(cli.update_notice({"tag": "v0.2.0", "url": "u"}))
+        self.assertIsNone(cli.update_notice({"tag": "v0.0.2", "url": "u"}))   # older
+        self.assertIsNone(cli.update_notice({"tag": "latest", "url": "u"}))   # not a version
+        self.assertIsNone(cli.update_notice(None))
 
     def test_result_is_cached_for_a_day(self):
         calls = self.fake_github(tag="v0.3.0")
-        self.assertEqual(si.latest_release()["tag"], "v0.3.0")
-        self.assertEqual(si.latest_release()["tag"], "v0.3.0")
+        self.assertEqual(cli.latest_release()["tag"], "v0.3.0")
+        self.assertEqual(cli.latest_release()["tag"], "v0.3.0")
         self.assertEqual(len(calls), 1)                        # second call used the cache
-        si.latest_release(use_cache=False)
+        cli.latest_release(use_cache=False)
         self.assertEqual(len(calls), 2)                        # forced refresh
 
     def test_offline_is_silent_and_not_cached(self):
         import urllib.error
         self.fake_github(error=urllib.error.URLError("no network"))
-        self.assertIsNone(si.latest_release())
-        self.assertFalse(os.path.exists(si.UPDATE_CACHE))
+        self.assertIsNone(cli.latest_release())
+        self.assertFalse(os.path.exists(cli.UPDATE_CACHE))
 
     def test_no_releases_yet(self):
         import urllib.error
-        calls = self.fake_github(error=urllib.error.HTTPError(si.LATEST_RELEASE_API, 404, "x", {}, None))
-        self.assertIsNone(si.latest_release())
-        self.assertIsNone(si.latest_release())
+        calls = self.fake_github(error=urllib.error.HTTPError(cli.LATEST_RELEASE_API, 404, "x", {}, None))
+        self.assertIsNone(cli.latest_release())
+        self.assertIsNone(cli.latest_release())
         self.assertEqual(len(calls), 1)                        # "no releases" is cached too
 
     def test_only_the_exe_checks_by_default(self):
         from unittest import mock
-        with mock.patch.object(si, "FROZEN", False):
-            self.assertFalse(si.update_check_enabled(opt_out=False))
-        with mock.patch.object(si, "FROZEN", True), mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.object(cli, "FROZEN", False):
+            self.assertFalse(cli.update_check_enabled(opt_out=False))
+        with mock.patch.object(cli, "FROZEN", True), mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("SQUARE_IMPACT_NO_UPDATE_CHECK", None)
-            self.assertTrue(si.update_check_enabled(opt_out=False))
-            self.assertFalse(si.update_check_enabled(opt_out=True))
+            self.assertTrue(cli.update_check_enabled(opt_out=False))
+            self.assertFalse(cli.update_check_enabled(opt_out=True))
             os.environ["SQUARE_IMPACT_NO_UPDATE_CHECK"] = "1"
-            self.assertFalse(si.update_check_enabled(opt_out=False))
+            self.assertFalse(cli.update_check_enabled(opt_out=False))
 
 
 class Logo(unittest.TestCase):
     def test_icon_is_a_rounded_square(self):
-        px = si.logo_rgba(32)
+        px = imaging.logo_rgba(32)
         alpha = lambda x, y: px[(y * 32 + x) * 4 + 3]
         self.assertEqual(len(px), 32 * 32 * 4)
         self.assertEqual(alpha(0, 0), 0)        # rounded corner is transparent
@@ -1050,7 +1057,7 @@ class Logo(unittest.TestCase):
         self.assertEqual(alpha(16, 0), 255)
 
     def test_png_decodes(self):
-        png = si.logo_png(16)
+        png = imaging.logo_png(16)
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(png[12:16], b"IHDR")
         self.assertEqual(png[16:26], bytes([0, 0, 0, 16, 0, 0, 0, 16, 8, 6]))  # 16x16 RGBA
@@ -1060,16 +1067,16 @@ class Logo(unittest.TestCase):
         self.assertEqual(len(raw), 16 * (1 + 16 * 4))
 
     def test_ico_lists_every_size(self):
-        ico = si.logo_ico()
-        self.assertEqual(ico[:6], bytes([0, 0, 1, 0, len(si.ICON_SIZES), 0]))
-        for k, size in enumerate(si.ICON_SIZES):
+        ico = imaging.logo_ico()
+        self.assertEqual(ico[:6], bytes([0, 0, 1, 0, len(imaging.ICON_SIZES), 0]))
+        for k, size in enumerate(imaging.ICON_SIZES):
             w, _, _, _, _, bpp, n, off = struct.unpack_from("<BBBBHHII", ico, 6 + 16 * k)
             self.assertEqual(w, size % 256)     # 0 means 256
             self.assertEqual(bpp, 32)
-            self.assertEqual(ico[off:off + n], si.logo_png(size))
+            self.assertEqual(ico[off:off + n], imaging.logo_png(size))
 
     def test_console_logo_is_square(self):
-        lines = si.logo_lines(14)
+        lines = cli.logo_lines(14)
         self.assertEqual(len(lines), 7)                   # two pixel rows per text line
         for line in lines:
             self.assertEqual(len(re.sub(r"\033\[[0-9;]*m", "", line)), 14)
@@ -1079,7 +1086,7 @@ class Logo(unittest.TestCase):
         import io
         buf = io.StringIO()   # not a tty: no logo, no escape codes
         with contextlib.redirect_stdout(buf):
-            si.banner("live")
+            cli.banner("live")
         self.assertIn("square_impact", buf.getvalue())
         self.assertNotIn("\033", buf.getvalue())
         self.assertNotIn("▀", buf.getvalue())
@@ -1097,7 +1104,7 @@ class Logo(unittest.TestCase):
 
         buf = Terminal()
         with contextlib.redirect_stdout(buf), mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
-            si.banner("live")
+            cli.banner("live")
         self.assertIn("square_impact", buf.getvalue())
         self.assertNotIn("\033", buf.getvalue())
         self.assertNotIn("▀", buf.getvalue())
@@ -1107,8 +1114,8 @@ class Logo(unittest.TestCase):
         send named ping events (SSE comments never reach the page's script)."""
         import urllib.request
         from unittest import mock
-        with mock.patch.object(si, "OVERLAY_PING", 0.2):
-            srv = si.serve_overlay(si.Overlay(), 0)
+        with mock.patch.object(web, "OVERLAY_PING", 0.2):
+            srv = web.serve_overlay(web.Overlay(), 0)
             try:
                 url = f"http://127.0.0.1:{srv.server_address[1]}/events"
                 with urllib.request.urlopen(url, timeout=5) as r:
@@ -1121,14 +1128,14 @@ class Logo(unittest.TestCase):
 
     def test_overlay_serves_favicon(self):
         import urllib.request
-        srv = si.serve_overlay(si.Overlay(), 0)   # port 0: any free port
+        srv = web.serve_overlay(web.Overlay(), 0)   # port 0: any free port
         try:
             base = f"http://127.0.0.1:{srv.server_address[1]}"
             with urllib.request.urlopen(base + "/") as r:
                 self.assertIn(b'rel="icon"', r.read())
             with urllib.request.urlopen(base + "/favicon.png") as r:
                 self.assertEqual(r.headers["Content-Type"], "image/png")
-                self.assertEqual(r.read(), si.logo_png(32))
+                self.assertEqual(r.read(), imaging.logo_png(32))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1181,12 +1188,13 @@ class FakeConn:
         self.buf += rest
         hdr = dict(ln.split(": ", 1) for ln in head.decode().split("\r\n")[1:])
         assert hdr["Sec-WebSocket-Protocol"] == "binary", hdr
-        accept = base64.b64encode(hashlib.sha1((hdr["Sec-WebSocket-Key"] + si.WS_GUID).encode()).digest())
+        key = hdr["Sec-WebSocket-Key"] + pureplay.WS_GUID
+        accept = base64.b64encode(hashlib.sha1(key.encode()).digest())
         sock.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      b"Sec-WebSocket-Protocol: binary\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
 
     def send(self, obj):   # Pureplay only ever sends binary frames
-        self.sock.sendall(si.ws_frame(2, json.dumps(obj).encode(), mask=False))
+        self.sock.sendall(pureplay.ws_frame(2, json.dumps(obj).encode(), mask=False))
 
     def event(self, name, data):
         self.seq += 1
@@ -1200,7 +1208,7 @@ class FakeConn:
 
     def recv(self):
         while True:
-            f = si.ws_parse(self.buf)
+            f = pureplay.ws_parse(self.buf)
             if f is None:
                 chunk = self.sock.recv(65536)
                 if not chunk:
@@ -1215,7 +1223,7 @@ class FakeConn:
                 return msg
 
     def close(self, code):
-        self.sock.sendall(si.ws_frame(8, struct.pack(">H", code), mask=False))
+        self.sock.sendall(pureplay.ws_frame(8, struct.pack(">H", code), mask=False))
 
     def pair_ok(self, token="PPA-1"):
         msg = self.recv()
@@ -1247,12 +1255,12 @@ class WebSocketFrames(unittest.TestCase):
         for n in (0, 5, 125, 126, 1000, 65535, 70000):
             payload = bytes(i % 251 for i in range(n))
             for mask in (True, False):
-                frame = si.ws_frame(2, payload, mask)
-                self.assertEqual(si.ws_parse(frame), (True, 2, payload, len(frame)), (n, mask))
-                self.assertIsNone(si.ws_parse(frame[:-1]))   # not all there yet
+                frame = pureplay.ws_frame(2, payload, mask)
+                self.assertEqual(pureplay.ws_parse(frame), (True, 2, payload, len(frame)), (n, mask))
+                self.assertIsNone(pureplay.ws_parse(frame[:-1]))   # not all there yet
 
     def test_client_frames_are_masked(self):
-        frame = si.ws_frame(1, b"hello")
+        frame = pureplay.ws_frame(1, b"hello")
         self.assertTrue(frame[1] & 0x80)
         self.assertNotIn(b"hello", frame)
 
@@ -1263,36 +1271,36 @@ class PureplayFormatting(unittest.TestCase):
                       "isPutt": False, "penaltyStrokes": 0}}
 
     def test_card(self):
-        card = si.pureplay_card(self.REC, "yards")
+        card = pureplay.pureplay_card(self.REC, "yards")
         self.assertEqual(card["title"], "Joe Bloggs! · Hole 7 · Shot 2 · 7 Iron")
         self.assertEqual(card["result"], "Green · carry 151 yd · total 159 yd · 7 ft to the pin")
-        self.assertIn("carry 138 m", si.pureplay_card(self.REC, "metres")["result"])
-        self.assertIsNone(si.pureplay_card(None))
+        self.assertIn("carry 138 m", pureplay.pureplay_card(self.REC, "metres")["result"])
+        self.assertIsNone(pureplay.pureplay_card(None))
 
     def test_card_holed_and_mulligan(self):
         rec = {**self.REC, "result": {"outcome": "Holed", "isPutt": True, "totalM": 3.0, "holeStrokes": 3,
                                       "endDistToHoleM": 0.0}}
-        self.assertEqual(si.pureplay_card(rec, "yards")["result"], "Holed · rolled 10 ft · in 3")
+        self.assertEqual(pureplay.pureplay_card(rec, "yards")["result"], "Holed · rolled 10 ft · in 3")
         rec = {**self.REC, "result": None, "replacedBy": "s2", "replacedReason": "mulligan"}
-        self.assertEqual(si.pureplay_card(rec)["result"], "(mulligan)")
+        self.assertEqual(pureplay.pureplay_card(rec)["result"], "(mulligan)")
 
     def test_club_labels(self):
-        self.assertEqual(si.club_label("Wood3"), "3 Wood")
-        self.assertEqual(si.club_label("PitchingWedge"), "Pitching Wedge")
-        self.assertEqual(si.club_label("Iron7", "My 7"), "My 7")
+        self.assertEqual(pureplay.club_label("Wood3"), "3 Wood")
+        self.assertEqual(pureplay.club_label("PitchingWedge"), "Pitching Wedge")
+        self.assertEqual(pureplay.club_label("Iron7", "My 7"), "My 7")
 
     def test_folder_tag_is_filename_safe(self):
-        self.assertEqual(si.pureplay_tag(self.REC), "_H7S2_JoeBloggs")
-        self.assertEqual(si.pureplay_tag(None), "")
+        self.assertEqual(shots.pureplay_tag(self.REC), "_H7S2_JoeBloggs")
+        self.assertEqual(shots.pureplay_tag(None), "")
 
     def test_ball_speed_from_sqocam_text(self):
-        self.assertEqual(si.sqocam_ball_speed("sqocam: ball speed 61.2 m/s, launch 18 deg"), 61.2)
-        self.assertIsNone(si.sqocam_ball_speed(""))
+        self.assertEqual(pureplay.sqocam_ball_speed("sqocam: ball speed 61.2 m/s, launch 18 deg"), 61.2)
+        self.assertIsNone(pureplay.sqocam_ball_speed(""))
 
 
 class PureplayMatching(unittest.TestCase):
     def client(self, *shots):
-        c = si.PureplayClient(token_path=os.devnull, log=lambda t: None)
+        c = pureplay.PureplayClient(token_path=os.devnull, log=lambda t: None)
         for s in shots:
             c.shots[s["shotId"]] = s
         return c
@@ -1332,7 +1340,7 @@ class PureplayClientSession(unittest.TestCase):
 
     def start(self, *scripts):
         self.server = FakePureplay(*scripts)
-        self.client = si.PureplayClient("127.0.0.1", self.server.port, self.token, log=self.logs.append,
+        self.client = pureplay.PureplayClient("127.0.0.1", self.server.port, self.token, log=self.logs.append,
                                         backoff=(0.05,)).start()
         return self.server
 
@@ -1374,7 +1382,7 @@ class PureplayClientSession(unittest.TestCase):
         go.set()
         self.assertTrue(wait_for(lambda: heard), self.logs)
         self.assertEqual(heard[0][0], shot_dir)
-        self.assertEqual(si.shot_meta(shot_dir)["pureplay"]["result"]["outcome"], "Green")
+        self.assertEqual(shots.shot_meta(shot_dir)["pureplay"]["result"]["outcome"], "Green")
         self.assertEqual(self.server.errors, [])
 
     def test_reconnects_with_the_saved_token(self):
@@ -1448,23 +1456,23 @@ class PureplayShots(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self._shots = si.SHOTS_DIR
-        si.SHOTS_DIR = self.tmp
+        self._shots = shots.SHOTS_DIR
+        shots.SHOTS_DIR = self.tmp
 
     def tearDown(self):
-        si.SHOTS_DIR = self._shots
+        shots.SHOTS_DIR = self._shots
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_saved_with_the_pureplay_shot(self):
         seg = {"board": "r1", "cams": [1], "w": 2, "h": 1, "idxs": [0], "impact": 0,
                "frames": {1: [b"\0\0"]}}
-        d = si.save_shot([seg], "", self.REC)
+        d = shots.save_shot([seg], "", self.REC)
         self.assertTrue(os.path.basename(d).endswith("_shot_r1_H7S2_Joe"))
-        self.assertEqual(si.shot_meta(d)["pureplay"], self.REC)
-        self.assertIn(os.path.basename(d), si.saved_shots())
-        self.assertTrue(si.update_shot_meta(d, {**self.REC, "result": {"outcome": "Green"}}))
-        self.assertEqual(si.shot_meta(d)["pureplay"]["result"], {"outcome": "Green"})
-        self.assertFalse(si.update_shot_meta(os.path.join(self.tmp, "pruned"), self.REC))
+        self.assertEqual(shots.shot_meta(d)["pureplay"], self.REC)
+        self.assertIn(os.path.basename(d), shots.saved_shots())
+        self.assertTrue(shots.update_shot_meta(d, {**self.REC, "result": {"outcome": "Green"}}))
+        self.assertEqual(shots.shot_meta(d)["pureplay"]["result"], {"outcome": "Green"})
+        self.assertFalse(shots.update_shot_meta(os.path.join(self.tmp, "pruned"), self.REC))
 
     def test_shot_manager_matches_and_binds(self):
         from unittest import mock
@@ -1486,13 +1494,15 @@ class PureplayShots(unittest.TestCase):
             return "dir"
 
         stop = threading.Event()
-        with mock.patch.object(si, "connected_boards", return_value={"r1": "r1"}), \
-                mock.patch.object(si, "device_layout", side_effect=lambda s: {"board": s, "serial": s}), \
-                mock.patch.object(si, "board_loop", fake_loop), \
-                mock.patch.object(si, "save_shot", fake_save), \
-                mock.patch.object(si, "write_impact_snapshot"), \
-                mock.patch.object(si, "write_sheets"):
-            si.shot_manager([1], 30, lambda *m: emitted.append(m), stop, once=True, pureplay=FakeClient())
+        with mock.patch.object(capture, "connected_boards", return_value={"r1": "r1"}), \
+                mock.patch.object(capture, "device_layout",
+                                  side_effect=lambda s: {"board": s, "serial": s}), \
+                mock.patch.object(capture, "board_loop", fake_loop), \
+                mock.patch.object(capture, "save_shot", fake_save), \
+                mock.patch.object(capture, "write_impact_snapshot"), \
+                mock.patch.object(capture, "write_sheets"):
+            capture.shot_manager([1], 30, lambda *m: emitted.append(m), stop, once=True,
+                                 pureplay=FakeClient())
         stop.set()
         self.assertEqual(saved, [self.REC])
         self.assertEqual(bound, [("s1", "dir")])
@@ -1501,9 +1511,9 @@ class PureplayShots(unittest.TestCase):
 
     def test_overlay_pushes_the_result(self):
         import urllib.request
-        ov = si.Overlay()
+        ov = web.Overlay()
         ov.publish({"name": "x", "segments": []}, b"")
-        srv = si.serve_overlay(ov, 0)
+        srv = web.serve_overlay(ov, 0)
         try:
             r = urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/events", timeout=5)
             r.readline()   # "retry: 2000"
@@ -1520,10 +1530,59 @@ class PureplayShots(unittest.TestCase):
             srv.server_close()
 
     def test_host_setting(self):
-        self.assertEqual(si.coerce_setting("pureplay_host", " 192.168.1.20 "), "192.168.1.20")
+        self.assertEqual(settings.coerce_setting("pureplay_host", " 192.168.1.20 "), "192.168.1.20")
         for bad in ("", "a b", 5):
             with self.assertRaises(ValueError):
-                si.coerce_setting("pureplay_host", bad)
+                settings.coerce_setting("pureplay_host", bad)
+
+
+class PackageLayout(unittest.TestCase):
+    """square_impact is a package (issue #6); these guard what the split relies on."""
+
+    def test_every_module_imports_on_its_own(self):
+        """No import cycles: each module loads first in a fresh interpreter."""
+        root = os.path.join(os.path.dirname(__file__), "..")
+        pkg = os.path.join(root, "square_impact")
+        mods = sorted(f[:-3] for f in os.listdir(pkg) if f.endswith(".py") and f != "__main__.py")
+        self.assertIn("cli", mods)
+        for mod in mods:
+            name = "square_impact" if mod == "__init__" else f"square_impact.{mod}"
+            r = subprocess.run([sys.executable, "-c", f"import {name}"], cwd=root,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, f"import {name}:\n{r.stderr}")
+
+    def test_each_setting_lives_in_exactly_one_module(self):
+        """apply_settings() sets each setting's global in the module that uses it."""
+        from square_impact import viewer  # noqa: F401 - every module that could define one
+        mods = [settings, capture, imaging, shots, pureplay, cli, common, device, web, viewer]
+        for s in settings.SETTINGS:
+            if s["attr"]:
+                owners = [m.__name__ for m in mods if s["attr"] in vars(m)]
+                self.assertEqual(owners, [settings.setting_owner(s["attr"]).__name__], s["attr"])
+
+    def test_preview_settings_live_in_imaging(self):
+        """display_segments() renders a preview by swapping imaging's globals."""
+        for s in settings.SETTINGS:
+            if s["group"] in settings.PREVIEW_GROUPS:
+                self.assertIs(settings.setting_owner(s["attr"]), imaging, s["key"])
+
+    def test_html_pages_are_shipped_with_the_package(self):
+        self.assertIn("__CONFIG__", web.OVERLAY_PAGE)
+        self.assertIn("square_impact settings", web.SETTINGS_PAGE)
+
+    def test_user_files_stay_next_to_square_impact_py_from_source(self):
+        """Running from a checkout, shots/ and square_impact.json are where they
+        were before the split: beside square_impact.py, not inside the package."""
+        root = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
+        self.assertTrue(os.path.exists(os.path.join(common.HERE, "square_impact.py")))
+        self.assertEqual(os.path.realpath(common.HERE), root)
+
+    def test_runs_as_script_and_as_module(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        for cmd in (["square_impact.py", "--help"], ["-m", "square_impact", "--help"]):
+            r = subprocess.run([sys.executable, *cmd], cwd=root, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("obs", r.stdout)
 
 
 if __name__ == "__main__":

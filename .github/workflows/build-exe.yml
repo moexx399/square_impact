@@ -5,7 +5,7 @@
 #   - version tags (v1.2.3 or 1.2.3): also published together as one GitHub
 #     Release, with notes from changie (.changes/v1.2.3.md)
 # Asset names (square_impact-<platform>.zip) are what `square_impact update`
-# looks for: see release_platform() in square_impact.py.
+# looks for: see release_platform() in square_impact/cli.py.
 name: build-exe
 
 on:
@@ -77,11 +77,14 @@ jobs:
         run: |
           icon=()
           if [ "${{ matrix.platform }}" = windows ]; then
-            # the logo is drawn by square_impact.py itself, so there's no image file to keep in sync
-            python -c "import square_impact as s; open('square_impact.ico', 'wb').write(s.logo_ico())"
+            # the logo is drawn by square_impact itself, so there's no image file to keep in sync
+            python -c "from square_impact.imaging import logo_ico; open('square_impact.ico', 'wb').write(logo_ico())"
             icon=(--icon square_impact.ico)
           fi
-          pyinstaller --onefile --console --name square_impact "${icon[@]}" --add-data "adb:adb" square_impact.py
+          # square_impact.py is the entry script; it imports the square_impact package,
+          # whose HTML pages are data files PyInstaller doesn't find by itself
+          pyinstaller --onefile --console --name square_impact "${icon[@]}" --add-data "adb:adb" \
+            --add-data "square_impact/pages:square_impact/pages" square_impact.py
 
       - name: Smoke test (runs the bundled adb, no device needed)
         run: |

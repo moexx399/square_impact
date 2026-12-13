@@ -521,7 +521,7 @@ Each one:
    takes `adb` (on Windows `adb.exe` with `AdbWinApi.dll` and `AdbWinUsbApi.dll`)
    and `NOTICE.txt`;
 2. builds a one-file executable with PyInstaller, bundling those files (on
-   Windows with the icon, drawn by `logo_ico()` in the script);
+   Windows with the icon, drawn by `logo_ico()` in `square_impact/imaging.py`);
 3. smoke-tests it with `square_impact version`, which runs the bundled adb and
    needs no device;
 4. uploads its zip (executable, README, LICENSE, CHANGELOG, adb license notice)
@@ -561,8 +561,8 @@ To build locally, do the same as the workflow by hand:
 ```bash
 pip install pyinstaller
 mkdir adb   # copy adb (Windows: adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll) and NOTICE.txt from platform-tools into it
-python -c "import square_impact as s; open('square_impact.ico', 'wb').write(s.logo_ico())"   # Windows only
-pyinstaller --onefile --console --name square_impact --icon square_impact.ico --add-data "adb:adb" square_impact.py
+python -c "from square_impact.imaging import logo_ico; open('square_impact.ico', 'wb').write(logo_ico())"   # Windows only
+pyinstaller --onefile --console --name square_impact --icon square_impact.ico --add-data "adb:adb" --add-data "square_impact/pages:square_impact/pages" square_impact.py
 ```
 
 (Leave out `--icon square_impact.ico` on macOS and Linux.)
