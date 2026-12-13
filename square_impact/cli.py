@@ -14,7 +14,9 @@ from . import capture, device, pureplay, settings
 from . import VERSION
 from . import __doc__ as USAGE
 from .capture import CAM_LISTS, impact, shot_once
-from .common import EXE_NAME, FROZEN, HOMEBREW, MACOS, WINDOWS, colour_available, data_dir, paint
+from .common import (
+    EXE_NAME, FROZEN, HOMEBREW, MACOS, SCOOP, USER_DIR, WINDOWS, colour_available, data_dir, paint,
+)
 from .device import BOARD_MODE, connected_boards, device_layout, find_adb, status, stop_children_at_exit
 from .imaging import CROPS, accelerator, logo_rgba
 from .pureplay import pureplay_monitor, start_pureplay
@@ -35,6 +37,7 @@ def version_info():
     print(f"adb: {adb}")
     print("    " + "\n    ".join(out.stdout.strip().splitlines()[:2]))
     print(f"image processing: {accelerator()}")
+    print(f"shots and settings: {USER_DIR}")
     if out.returncode:
         sys.exit("adb failed to run")
 
@@ -159,13 +162,22 @@ def latest_release(use_cache=True, timeout=3):
     return result if result["tag"] else None
 
 
+def package_update():
+    """The command that updates this install, if a package manager made it."""
+    if HOMEBREW:
+        return "brew upgrade square_impact"
+    if SCOOP:
+        return "scoop update square_impact"
+    return None
+
+
 def update_notice(release):
     """One-line notice if `release` is newer than this version, else None."""
     if not release:
         return None
     new, ours = parse_version(release["tag"]), parse_version(VERSION)
     if new and ours and new > ours:
-        how = "brew upgrade square_impact" if HOMEBREW else f"{EXE_NAME} update"
+        how = package_update() or f"{EXE_NAME} update"
         return (f"Update available: {VERSION} -> {release['tag'].lstrip('v')}   "
                 f"run '{how}' or see {release['url']}")
     return None
@@ -228,8 +240,9 @@ def self_update(force=False):
 
     if not FROZEN:
         sys.exit(f"running from source: update with `git pull` (self-update is for {EXE_NAME})")
-    if HOMEBREW:
-        sys.exit("installed with Homebrew: update with `brew upgrade square_impact`")
+    if package_update():
+        manager = "Homebrew" if HOMEBREW else "Scoop"
+        sys.exit(f"installed with {manager}: update with `{package_update()}`")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"square_impact/{VERSION}"}
     try:
         with urllib.request.urlopen(urllib.request.Request(LATEST_RELEASE_API, headers=headers),

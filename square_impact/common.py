@@ -29,7 +29,24 @@ def data_dir():
 # Homebrew manages and replaces on every upgrade, so shots and settings live in
 # the per-user data folder instead, and Homebrew does the updating.
 HOMEBREW = FROZEN and not WINDOWS and f"{os.sep}Cellar{os.sep}" in os.path.realpath(sys.executable)
-USER_DIR = data_dir() if HOMEBREW else HERE   # shots/ and square_impact.json
+
+
+def scoop_install(exe):
+    """True for an executable Scoop installed: Scoop puts each version in
+    <scoop>/apps/square_impact/<version>, run through the `current` link to it,
+    and writes its own manifest.json and install.json beside the program."""
+    folder = os.path.dirname(os.path.abspath(exe))
+    parts = os.path.normcase(folder).split(os.sep)
+    return (len(parts) >= 3 and parts[-3] == "apps" and parts[-2] == "square_impact"
+            and all(os.path.isfile(os.path.join(folder, n)) for n in ("manifest.json", "install.json")))
+
+
+# Installed with Scoop (Windows): every `scoop update` installs the new version
+# in a folder of its own, so anything saved next to the old exe would be left
+# behind. As with Homebrew, shots and settings live in the per-user data folder
+# instead, and Scoop does the updating.
+SCOOP = FROZEN and WINDOWS and scoop_install(sys.executable)
+USER_DIR = data_dir() if HOMEBREW or SCOOP else HERE   # shots/ and square_impact.json
 
 
 def colour_available():

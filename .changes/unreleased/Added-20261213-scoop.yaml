@@ -1,0 +1,3 @@
+kind: Added
+body: 'Install on Windows with Scoop: scoop bucket add square_impact https://github.com/moexx399/scoop-bucket, then scoop install square_impact. Scoop installs keep shots and settings in %LOCALAPPDATA%\square_impact; square_impact version shows where they are'
+time: 2026-12-13T00:00:03.000000-06:00
