@@ -6,6 +6,7 @@ Run with:  python -m unittest discover -s tests -v
 """
 
 import collections
+import dataclasses
 import json
 import os
 import queue
@@ -305,11 +306,8 @@ class Files(unittest.TestCase):
         r2 = {"board": "r2", "cams": [0], "w": w, "h": h, "fps": 250.0,
               "idxs": [10, 11, 12], "impact": 11, "offset_ms": [-4.0, 0.0, 4.0],
               "frames": {0: [bytes(range(8)), bytes(range(8, 16)), bytes(range(16, 24))]}}
-        with mock.patch.object(imaging, "DISPLAY_DENOISE", False), \
-                mock.patch.object(imaging, "DISPLAY_ENHANCE", False), \
-                mock.patch.object(imaging, "DISPLAY_CROP", "left"), \
-                mock.patch.object(imaging, "DISPLAY_TRIM_FRONT", 0.25), \
-                mock.patch.object(imaging, "DISPLAY_TRIM_BACK", 0.25):
+        with mock.patch.dict(settings.CONFIG["cli"], {"denoise": False, "enhance": False, "crop": "left",
+                                                       "trim_front": 0.25, "trim_back": 0.25}):
             d = shots.save_shot([r1, r2], "info")
             self.assertTrue(os.path.basename(d).endswith("_shot_r1+r2"))
             loaded = shots.load_shot(d)
@@ -329,16 +327,13 @@ class Files(unittest.TestCase):
 
     def test_impact_snapshot_stacks_both_boards(self):
         """impact.png: r1's contact frame over r2's first lit frame, full size."""
-        from unittest import mock
         import struct
         r1 = {"board": "r1", "cams": [0], "w": 6, "h": 2, "fps": 500.0, "idxs": [1, 2, 3],
               "impact": 2, "frames": {0: [bytes([10]) * 12, bytes([77]) * 12, bytes([10]) * 12]}}
         r2 = {"board": "r2", "cams": [0], "w": 4, "h": 3, "fps": 250.0, "idxs": [8, 9],
               "impact": 9, "frames": {0: [bytes(12), bytes([200]) * 12]}}
-        with mock.patch.object(imaging, "DISPLAY_DENOISE", False), \
-                mock.patch.object(imaging, "DISPLAY_ENHANCE", False):
-            d = shots.save_shot([r1, r2])
-            path = imaging.write_impact_snapshot(d)
+        d = shots.save_shot([r1, r2])
+        path = imaging.write_impact_snapshot(d, imaging.RenderSettings(denoise=False, enhance=False))
         with open(path, "rb") as fh:
             png = fh.read()
         w, h = struct.unpack(">II", png[16:24])
@@ -454,9 +449,8 @@ class BallCrop(unittest.TestCase):
         with mock.patch.object(imaging, "load_shot", return_value=[seg]), \
                 mock.patch.object(imaging, "ball_path", return_value=[(400, 120), (450, 118), (520, 115)]), \
                 mock.patch.object(imaging, "crop_window",
-                                  side_effect=lambda f, w, h, x, y, cw, ch: centres.append((x, y)) or f), \
-                mock.patch.object(imaging, "DISPLAY_CROP", mode):
-            imaging.display_segments("shot")
+                                  side_effect=lambda f, w, h, x, y, cw, ch: centres.append((x, y)) or f):
+            imaging.display_segments("shot", imaging.RenderSettings(crop=mode))
         return centres
 
     def test_default_crop_is_centred_on_the_start_and_holds_still(self):
@@ -471,7 +465,7 @@ class Enhance(unittest.TestCase):
         dark = [bytes([8] * 50 + [14] * 100 + [40] * 40 + [255] * 10) * 10]   # median 14, like r1
         curve = imaging.tone_curve(dark)
         self.assertEqual(curve[8], 0)            # black point
-        self.assertAlmostEqual(curve[14], imaging.TONE_MEDIAN, delta=3)
+        self.assertAlmostEqual(curve[14], imaging.DEFAULT_RENDER.tone_median, delta=3)
         self.assertGreater(curve[40], 100)       # the club's dark side becomes visible
         self.assertEqual(curve[255], 255)
         self.assertEqual(list(curve), sorted(curve))   # monotonic: nothing swaps brightness
@@ -515,6 +509,17 @@ class Enhance(unittest.TestCase):
         curves = imaging.tone_curves([f])
         self.assertEqual(imaging.enhance([f], 4, 6, curves, parallel=False)[0],
                          imaging.sharpen(f, 4, 6).translate(curves[1]))
+
+    def test_worker_processes_get_the_render_settings(self):
+        """enhance() across worker processes uses the RenderSettings it's given,
+        not the workers' defaults (they don't see the main process's settings)."""
+        w, h = 40, 6
+        frames = [bytes((x * 7 + y * 3 + k * 5) % 90 for y in range(h) for x in range(w)) for k in range(9)]
+        rs = imaging.RenderSettings(sharpen_amount=3.0, sharpen_threshold=0, motion_lo=0, motion_hi=30,
+                                    tone_median=120, tone_median_still=60)
+        here = imaging.enhance(frames, w, h, parallel=False, rs=rs)
+        self.assertNotEqual(here, imaging.enhance(frames, w, h, parallel=False))   # the settings matter
+        self.assertEqual(imaging.enhance(frames, w, h, rs=rs), here)               # pooled: same result
 
     def test_sharpen_crisps_edges_but_leaves_grain(self):
         w, h = 8, 5
@@ -567,8 +572,8 @@ class Settings(unittest.TestCase):
     def test_file_overrides_defaults_and_command_line_overrides_file(self):
         self.write({"crop": "full", "pad": 20, "sharpen_amount": 0.5})
         self.assertEqual(settings.load_settings({"pad": 25}), [])
-        self.assertEqual((imaging.DISPLAY_CROP, capture.CAPTURE_PAD, imaging.SHARPEN_AMOUNT),
-                         ("full", 25, 0.5))
+        rs = settings.render_settings()
+        self.assertEqual((rs.crop, capture.CAPTURE_PAD, rs.sharpen_amount), ("full", 25, 0.5))
         self.assertEqual(settings.setting("trim_front"), 0.2)   # untouched: the default
 
     def test_bad_entries_are_reported_and_ignored(self):
@@ -576,10 +581,10 @@ class Settings(unittest.TestCase):
         warnings = settings.load_settings()
         self.assertEqual(len(warnings), 4)
         self.assertEqual(capture.CAPTURE_PAD, 30)
-        self.assertTrue(imaging.DISPLAY_DENOISE)                # the valid one still applies
+        self.assertTrue(settings.render_settings().denoise)    # the valid one still applies
         self.write("{ not json")
         self.assertEqual(len(settings.load_settings()), 1)
-        self.assertEqual(imaging.DISPLAY_DENOISE, settings.SETTING["denoise"]["default"])
+        self.assertEqual(settings.render_settings().denoise, settings.SETTING["denoise"]["default"])
 
     def test_save_validates_then_writes_and_applies(self):
         self.write({"comment": "kept", "pad": 20})
@@ -587,7 +592,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.read(), {"comment": "kept", "pad": 20})
         self.assertEqual(settings.save_settings({"pad": None, "crop": "full", "gain": "1.5"}), {})
         self.assertEqual(self.read(), {"comment": "kept", "crop": "full", "gain": 1.5})
-        self.assertEqual(imaging.DISPLAY_CROP, "full")
+        self.assertEqual(settings.render_settings().crop, "full")
         self.assertEqual(settings.page_config()["gain"], 1.5)
         self.assertFalse(os.path.exists(self.path + ".tmp"))
 
@@ -627,7 +632,7 @@ class Settings(unittest.TestCase):
             code, state = post({"crop": "full", "fps": 12}, origin=base)
             self.assertEqual(code, 200)
             self.assertEqual(self.read(), {"crop": "full", "fps": 12})
-            self.assertEqual(imaging.DISPLAY_CROP, "full")
+            self.assertEqual(settings.render_settings().crop, "full")
             self.assertEqual(ov.config_seq, 1)               # open overlay pages reload
             with urllib.request.urlopen(base + "/", timeout=5) as r:
                 self.assertIn(b'"fps": 12', r.read())        # the page's defaults
@@ -769,9 +774,53 @@ class SettingsPreview(unittest.TestCase):
         seg = header["segments"][0]
         self.assertEqual((seg["w"], seg["h"]), (W, H))                  # full frame, not the ball crop
         self.assertEqual(len(data), seg["n"] * W * H)
-        self.assertEqual((imaging.DISPLAY_CROP, imaging.DISPLAY_ENHANCE), ("ball", True))   # nothing changed
+        rs = settings.render_settings()
+        self.assertEqual((rs.crop, rs.enhance), ("ball", True))   # nothing changed
         header, _ = web.preview_payload(self.name, {"crop": None})       # None: the default
         self.assertEqual(header["segments"][0]["w"], imaging.BALL_CROP[0])
+
+    def test_preview_neither_leaks_into_nor_blocks_a_live_render(self):
+        """#7: a settings-page preview used to swap imaging's globals under a
+        lock while it rendered, so impact.png written meanwhile picked up the
+        unsaved values and a live shot's render waited for the preview."""
+        from unittest import mock
+        d = os.path.join(self.dir, self.name)
+        saved = settings.render_settings()
+        want_segs = imaging.display_segments(d, saved)
+        with open(imaging.write_impact_snapshot(d, saved), "rb") as fh:
+            want_png = fh.read()
+        entered, release, preview = threading.Event(), threading.Event(), []
+        real_trim = imaging.trim_clip
+
+        def paused_trim(meta, front=0.0, back=0.0):   # holds the preview mid-render
+            if threading.current_thread() in preview:
+                entered.set()
+                release.wait(10)
+            return real_trim(meta, front, back)
+
+        edits = {"enhance": False, "crop": "full", "sharpen_amount": 3.0, "tone_median": 120}
+        live = []
+        with mock.patch.object(imaging, "trim_clip", paused_trim):
+            preview.append(threading.Thread(target=web.preview_payload, args=(self.name, edits)))
+            preview[0].start()
+            try:
+                self.assertTrue(entered.wait(10))
+                t = threading.Thread(target=lambda: live.append(
+                    imaging.display_segments(d, settings.render_settings())))
+                t.start()
+                t.join(10)
+                blocked = t.is_alive()
+                with open(imaging.write_impact_snapshot(d, settings.render_settings()), "rb") as fh:
+                    png = fh.read()
+            finally:
+                release.set()
+                preview[0].join(10)
+                t.join(10)
+        self.assertFalse(blocked, "the live render waited for the preview")
+        # assertTrue, not assertEqual: a diff of megabytes of frames takes minutes
+        self.assertTrue(live == [want_segs], "the live render used the preview's values")
+        self.assertTrue(png == want_png, "impact.png used the preview's values")
+        self.assertEqual(settings.render_settings(), saved)
 
     def test_preview_rejects_unknown_shots_and_bad_values(self):
         for name, edits in (("../../etc", {}), ("nope", {}), (self.name, {"crop": "sideways"})):
@@ -1560,11 +1609,15 @@ class PackageLayout(unittest.TestCase):
                 owners = [m.__name__ for m in mods if s["attr"] in vars(m)]
                 self.assertEqual(owners, [settings.setting_owner(s["attr"]).__name__], s["attr"])
 
-    def test_preview_settings_live_in_imaging(self):
-        """display_segments() renders a preview by swapping imaging's globals."""
-        for s in settings.SETTINGS:
-            if s["group"] in settings.PREVIEW_GROUPS:
-                self.assertIs(settings.setting_owner(s["attr"]), imaging, s["key"])
+    def test_preview_settings_are_the_render_settings(self):
+        """Every setting the preview renders is a RenderSettings field with the
+        same default, and none has a module global (#7): renders get them passed in."""
+        fields = {f.name: f.default for f in dataclasses.fields(imaging.RenderSettings)}
+        preview = {s["key"]: s for s in settings.SETTINGS if s["group"] in settings.PREVIEW_GROUPS}
+        self.assertEqual(set(fields), set(preview))
+        for key, s in preview.items():
+            self.assertEqual(fields[key], s["default"], key)
+            self.assertIsNone(s["attr"], key)
 
     def test_html_pages_are_shipped_with_the_package(self):
         self.assertIn("__CONFIG__", web.OVERLAY_PAGE)

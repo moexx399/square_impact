@@ -18,6 +18,7 @@ from .imaging import (
     contact_sheet, find_impact_ordered, motion, ring_seam, write_impact_snapshot, write_sheets,
 )
 from .pureplay import pureplay_card, sqocam_ball_speed
+from .settings import render_settings
 from .shots import latest_capture, prune_captures, save_shot, write_pgm
 
 
@@ -382,7 +383,7 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
         emit("shot", out_dir, summary, t_shot, info)
 
         def extras():   # not on the critical path: the clip is already showing
-            write_impact_snapshot(out_dir)
+            write_impact_snapshot(out_dir, render_settings())
             emit("snapshot", out_dir)
             write_sheets(out_dir)
         threading.Thread(target=extras, daemon=True).start()

@@ -6,12 +6,12 @@ import queue
 import threading
 import time
 
-from . import imaging, shots
+from . import shots
 from .capture import shot_manager
 from .device import BOARD_NAMES
 from .imaging import display_segments, logo_png, warm_up_pool
 from .pureplay import pureplay_card
-from .settings import CONFIG_EVENT, settings_url
+from .settings import CONFIG_EVENT, render_settings, setting, settings_url
 from .shots import latest_capture, shot_meta
 
 
@@ -94,7 +94,7 @@ class Viewer:
         self.status.configure(text=text)
 
     def load(self, shot_dir):
-        self.segs = display_segments(shot_dir)
+        self.segs = display_segments(shot_dir, render_settings())
         self.play = [(si, fi) for si, s in enumerate(self.segs) for fi in range(len(s["frames"]))]
         self.dir, self.imgs = shot_dir, {}
         self.scale.configure(to=max(0, len(self.play) - 1))
@@ -213,7 +213,7 @@ def live(cams, pad, pureplay=None):
         v.root.destroy()
 
     v.root.protocol("WM_DELETE_WINDOW", close)
-    if imaging.DISPLAY_DENOISE or imaging.DISPLAY_ENHANCE:
+    if setting("denoise") or setting("enhance"):
         warm_up_pool()
     threading.Thread(target=shot_manager, args=(cams, pad, emit, stop),
                      kwargs={"pureplay": pureplay}, daemon=True).start()
