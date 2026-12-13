@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 Entries are managed with [changie](https://changie.dev): add one with
 `changie new` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## v0.19.0 - 2026-12-12
+### Added
+* Install on Windows with Scoop: scoop bucket add square_impact https://github.com/moexx399/scoop-bucket, then scoop install square_impact. Scoop installs keep shots and settings in %LOCALAPPDATA%\square_impact; square_impact version shows where they are
+
 ## v0.18.0 - 2026-12-12
 ### Added
 * Replays and settings previews render about 5-10x faster: image processing uses numpy, which the executables now include (each download is a little larger). From source it is optional (pip install numpy); without it the pictures are identical, just slower. square_impact version shows which is in use
