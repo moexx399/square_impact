@@ -57,6 +57,19 @@ macOS, `~/.local/share/square_impact` on Linux) rather than next to the program.
 Homebrew downloads aren't blocked by macOS's Gatekeeper; on Linux, add the udev
 rule below.
 
+**Windows, with [Scoop](https://scoop.sh):**
+
+```powershell
+scoop bucket add square_impact https://github.com/moexx399/scoop-bucket
+scoop install square_impact
+```
+
+Scoop puts `square_impact` on your PATH, and `scoop update square_impact` keeps
+it up to date (`square_impact update` points you there; the bucket picks up each
+new release within a few hours). Shots and settings are kept in
+`%LOCALAPPDATA%\square_impact` rather than next to the program, so they carry
+over from one version to the next.
+
 **Or download** the zip for your computer from the GitHub Releases page
 (or from the latest `build-exe` workflow run). Each contains a single executable
 with `adb` built in, so no Python or Android tools are needed:
@@ -559,6 +572,16 @@ itself is unaffected. To write one by hand from a release's zips:
 ```bash
 python packaging/homebrew/formula.py --version 1.2.3 --tag 1.2.3 --dist DIR
 ```
+
+### Scoop bucket
+
+[moexx399/scoop-bucket](https://github.com/moexx399/scoop-bucket) holds the
+Scoop manifest for the Windows zip. It updates itself: its Excavator workflow
+checks this repository's latest release every 4 hours, and on a new one
+rewrites the manifest's version, URL and SHA-256 and commits it (run it by
+hand from the bucket's Actions tab to pick up a release at once). Its CI
+installs the package with Scoop on Windows and runs it. Nothing in this
+repository needs to change for a release.
 
 To build locally, do the same as the workflow by hand:
 

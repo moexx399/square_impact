@@ -701,6 +701,40 @@ class Homebrew(unittest.TestCase):
             self.assertIn("brew upgrade", str(e.exception))
 
 
+class Scoop(unittest.TestCase):
+    def test_recognises_the_folders_scoop_installs_into(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        def app(*parts, scoop_files=True):
+            folder = os.path.join(root, *parts)
+            os.makedirs(folder)
+            for name in ("manifest.json", "install.json") if scoop_files else ():
+                with open(os.path.join(folder, name), "w") as fh:
+                    fh.write("{}")
+            return os.path.join(folder, "square_impact.exe")
+
+        self.assertTrue(common.scoop_install(app("scoop", "apps", "square_impact", "current")))
+        self.assertTrue(common.scoop_install(app("scoop", "apps", "square_impact", "0.19.0")))
+        self.assertFalse(common.scoop_install(app("Downloads", "square_impact")))          # unzipped by hand
+        self.assertFalse(common.scoop_install(app("x", "apps", "square_impact", "1", scoop_files=False)))
+        self.assertFalse(common.scoop_install(app("scoop", "apps", "other_app", "current")))
+
+    def test_scoop_install_lets_scoop_update(self):
+        import contextlib
+        import io
+        from unittest import mock
+        with mock.patch.object(cli, "FROZEN", True), mock.patch.object(cli, "SCOOP", True), \
+                mock.patch.object(cli, "HOMEBREW", False):
+            self.assertIn("scoop update square_impact", cli.update_notice({"tag": "99.0.0", "url": "u"}))
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+                cli.self_update()
+            self.assertIn("installed with Scoop: update with `scoop update square_impact`", str(e.exception))
+        with mock.patch.object(cli, "SCOOP", False), mock.patch.object(cli, "HOMEBREW", False):
+            self.assertIn("square_impact", cli.update_notice({"tag": "99.0.0", "url": "u"}))
+            self.assertIsNone(cli.package_update())
+
+
 class Platforms(unittest.TestCase):
     def test_update_asset_names_match_what_the_pipeline_builds(self):
         """`update` downloads square_impact-<release_platform()>.zip; build-exe.yml
