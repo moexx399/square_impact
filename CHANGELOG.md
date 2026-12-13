@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 Entries are managed with [changie](https://changie.dev): add one with
 `changie new` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## v0.19.1 - 2026-12-12
+### Fixed
+* Scoop installs now keep shots and settings in %LOCALAPPDATA%\square_impact as intended (0.19.0 didn't recognise current Scoop versions, so they stayed in the app folder and would not carry over to the next version)
+
 ## v0.19.0 - 2026-12-12
 ### Added
 * Install on Windows with Scoop: scoop bucket add square_impact https://github.com/moexx399/scoop-bucket, then scoop install square_impact. Scoop installs keep shots and settings in %LOCALAPPDATA%\square_impact; square_impact version shows where they are

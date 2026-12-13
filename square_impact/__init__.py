@@ -53,7 +53,7 @@ Usage:
 Only the newest KEEP_CAPTURES (5) capture folders in shots/ are kept.
 """
 
-VERSION = "0.19.0"
+VERSION = "0.19.1"
 
 
 def main():

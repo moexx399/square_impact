@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "square_impact"
-version = "0.19.0"
+version = "0.19.1"
 description = "Instant high-speed replays from the Square Omni launch monitor's own cameras"
 readme = "README.md"
 license = "MIT"
