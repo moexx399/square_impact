@@ -1711,6 +1711,62 @@ class NumpyMatchesPurePython(unittest.TestCase):
             self.both(render, rs)
             self.both(snapshot, rs)
 
+    # ball tracking and contact detection (#12): same results to the last bit
+
+    def shots(self):
+        """Clips as the tracker meets them: rolling, glowing, fast, gone, ballless."""
+        fast = lambda launch, speed: [frame(t, (round(REST[0] + max(0.0, t - launch) * speed), REST[1]))
+                                      for t in range(24)]
+        rng = random.Random(12)
+        yield "putt", shot_frames(contact=12, n=24, speed=3)
+        yield "glow", shot_frames(contact=14, n=24, glow=True)
+        yield "full swing", fast(9.8, 100)
+        yield "driver", fast(8.2, 400)            # out of the view at once
+        yield "no ball", [frame(t, (-500, -500)) for t in range(12)]
+        yield "noise", [bytes(rng.randrange(256) for _ in range(W * H)) for _ in range(3)]
+
+    def test_block_means(self):
+        rng = random.Random(4)
+        for w, h in ((W, H), (13, 9), (4, 4), (3, 7)):   # partial blocks at the edges
+            f = bytes(rng.randrange(256) for _ in range(w * h))
+            self.both(imaging.block_means, f, w, h)
+        self.both(imaging.block_means, bytes(range(200)), 40, 8)   # shorter than w*h: the slow path
+
+    def test_ball_blob_find_ball_and_centroid(self):
+        for _, frames in self.shots():
+            for f in frames[::3]:
+                self.both(imaging.ball_blob, f, W, H, with_size=True)
+                B = imaging.block_means(f, W, H)
+                self.both(imaging.find_ball, B)
+                for near, reach in (((40, 35), (12, 3)), ((14, 1), (0, 0)), ((319, 47), (12, 3)),
+                                    ((2, 2), (0, 0))):   # the last: an empty search window
+                    self.both(imaging.find_ball, B, near, reach)
+                for cx, cy in ((REST[0], REST[1]), (0, 0), (W - 1, H - 1), (700, 20)):
+                    self.both(imaging.ball_centroid, f, W, H, cx, cy)
+
+    def test_ties_resolve_the_same_way(self):
+        # a block exactly BLOB_CONTRAST above its row's median isn't bright; one more is
+        for level in (10 + imaging.BLOB_CONTRAST, 11 + imaging.BLOB_CONTRAST):
+            f = bytearray([10]) * (W * H)
+            for y in range(80, 96):
+                f[y * W + 400:y * W + 416] = bytes([level]) * 16
+            self.both(imaging.ball_blob, bytes(f), W, H, with_size=True)
+        # two equally bright spots: the first, row by row, wins
+        B = [[10] * 320 for _ in range(48)]
+        for bx, by in ((50, 20), (200, 20), (50, 30)):
+            for y in (by - 1, by, by + 1):
+                B[y][bx - 1:bx + 2] = [100] * 3
+        self.both(imaging.find_ball, B)
+        self.assertEqual(imaging.find_ball(B)[0], (50, 20))
+
+    def test_rest_ball_path_and_contact(self):
+        for _, frames in self.shots():
+            self.both(imaging.rest_position, frames, W, H)
+            self.both(imaging.resting_ball, frames, W, H, "r1")
+            self.both(imaging.ball_path, frames, W, H, "r1", imaging.resting_ball(frames, W, H, "r1"))
+            self.both(imaging.find_impact_ordered, frames, W, H)
+            self.both(imaging.find_impact_ordered, frames, W, H, earliest=5)
+
 class PureFallback(unittest.TestCase):
     def test_runs_without_numpy(self):
         """SQUARE_IMPACT_NO_NUMPY=1 forces the pure-Python path, which is also
