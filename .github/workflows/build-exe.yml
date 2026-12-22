@@ -1,7 +1,7 @@
 # Builds square_impact as a single executable with adb bundled, for Windows,
 # macOS (Apple Silicon and Intel) and Linux.
-#   - every push / pull request: build + smoke test on each platform, each zip
-#     uploaded as a workflow artifact
+#   - every push / pull request: build + smoke test on each platform
+#   - manual runs: also upload each zip as a workflow artifact, kept for 1 day
 #   - version tags (v1.2.3 or 1.2.3): also published together as one GitHub
 #     Release, with notes from changie (.changes/v1.2.3.md)
 # Asset names (square_impact-<platform>.zip) are what `square_impact update`
@@ -113,10 +113,14 @@ jobs:
           print(f"square_impact-{plat}.zip")
           EOF
 
+      # Only where something uses it: the release jobs (tags) or a person (manual runs).
+      # Uploading on every push filled the account's Actions storage.
       - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
           name: square_impact-${{ matrix.platform }}
           path: square_impact-${{ matrix.platform }}.zip
+          retention-days: 1
 
   release:
     needs: build
