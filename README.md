@@ -541,8 +541,9 @@ Each one:
    `square_impact/imaging.py`);
 3. smoke-tests it with `square_impact version`, which runs the bundled adb and
    needs no device, and fails the build unless it reports numpy in use;
-4. uploads its zip (executable, README, LICENSE, CHANGELOG, adb license notice)
-   as a workflow artifact.
+4. packages its zip (executable, README, LICENSE, CHANGELOG, adb license notice).
+   Version tags and manual runs also upload it as a workflow artifact, kept for
+   1 day; for a test build of a branch, run `build-exe` by hand from the Actions tab.
 
 On a version tag (`git tag v0.1.0 && git push --tags`), a final job checks the
 tag matches `VERSION` and publishes all four zips as one GitHub Release. The zip
