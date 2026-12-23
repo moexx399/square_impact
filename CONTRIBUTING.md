@@ -14,30 +14,34 @@ These rules aren't negotiable. Pull requests that break them can't be merged.
    restarting sqocam, no config changes. The only exceptions are `stty -opost` on
    our own temporary adb session terminal, and the log follower stopping or
    checking the `tail` it started itself (`kill $tp`, `kill -0 $tp`).
-   `tests/test_square_impact.py` has a guard test for the generated device
-   commands. If you add a new device command, add it to that test.
-3. **Keep work off the Omni.** Parse logs and process images on the PC. The
-   Omni should only run the one log follower and plain `dd` reads of the
-   buffers a shot needs.
+   `tests/test_device.py` has a guard test for the generated device commands.
+   If you add a new device command, add it to that test.
 2. **Standard library, plus numpy for speed.** The one allowed runtime
    dependency is numpy, and only to speed up image processing: the executables
    bundle it, and every numpy path keeps a pure-Python twin that gives the same
    bytes (tests compare them), so running from source with a bare Python still
    works. Anything else stays standard library. Dev tools (ruff, PyInstaller)
    are fine.
+3. **Keep work off the Omni.** Parse logs and process images on the PC. The
+   Omni should only run the one log follower and plain `dd` reads of the
+   buffers a shot needs.
 
 ## Getting set up
 
 ```bash
 git clone https://github.com/moexx399/square_impact
 cd square_impact
-python -m unittest discover -s tests -v   # offline tests, no device needed
-pip install ruff && ruff check .          # lint (config in pyproject.toml)
+python -m unittest discover -s tests          # offline tests, no device needed
+pip install -r requirements-dev.txt numpy     # the tools CI uses
+ruff check .                                  # lint
+pyright                                       # types
+coverage run -m unittest discover -s tests && coverage report   # CI wants 85% on Linux
 ```
 
 To run it against hardware you need Python 3.10+, `adb` (Windows:
 `winget install Google.PlatformTools`; macOS: `brew install android-platform-tools`;
-Linux: your distribution's `adb` package plus the udev rule in the README) and a
+Linux: your distribution's `adb` package plus the
+[udev rule](wiki/Installation.md#first-run)) and a
 Square Omni connected by USB. Start with `python square_impact.py status`.
 Windows is where it's been tested most; reports from macOS and Linux are
 especially welcome.
@@ -77,8 +81,13 @@ In tests, patch a name in the module that *uses* it.
 Most of the code can be developed and tested offline:
 
 - **Image logic** (contact detection, ball tracking, ring seam): the tests
-  synthesise frames. Add a case to `tests/test_square_impact.py` that
-  reproduces the situation.
+  synthesise frames (`tests/helpers.py`). Add a case to `tests/test_detection.py`
+  that reproduces the situation.
+- **Anything that talks to the Omni:** `tests/fake_omni.py` (Linux) stands in for
+  adb and the boards. It runs the real device commands against a fake memory
+  image and log, so `tests/test_end_to_end.py` covers a shot from log line to
+  saved clip. It behaves as DEVICE_NOTES says the Omni does; it can't tell you
+  what a new firmware does.
 - **Viewer and OBS overlay:** `python square_impact.py view <shot folder>` opens any
   saved capture. For the overlay, a captured shot folder is enough to drive it
   through `/replay`.
@@ -103,11 +112,27 @@ Most of the code can be developed and tested offline:
 5. Open a pull request and fill in the template. Say how you tested it,
    especially whether it was on a real Omni and which board.
 
+### Tests
+
+One file per topic in `tests/`. To run one:
+`python -m unittest discover -s tests -p test_capture.py`. A bug fix comes with a
+test that fails without it.
+
+### Documentation
+
+The README is the short version; everything else is in `wiki/`, which is
+published to the GitHub wiki when it changes on `main` (don't edit the wiki
+itself: it's overwritten). Link pages as `Page.md`. After changing a setting, run
+`python docs/make_settings_table.py`. `tests/test_docs.py` checks the links, the
+settings table, and that every command and option is documented.
+
 ### Code style
 
 - Match the surrounding code: small functions, comments that explain *why*
   (device quirks, timing), not what.
-- Line length 110. `ruff check .` must pass.
+- Line length 110. `ruff check .` and `pyright` must pass.
+- Trouble with the device raises `device.DeviceError` with a message a user can act
+  on. Capture reports it and carries on: one bad shot never ends a session.
 - Anything a user might want to tune belongs in `SETTINGS` in `square_impact/settings.py`
   (key, group, type, default, limits, help text, when it takes effect). It then
   shows up on the settings page and can be set in `square_impact.json`
@@ -133,12 +158,12 @@ changie updates both.
 ```bash
 changie batch auto      # collects .changes/unreleased into .changes/vX.Y.Z.md, bumps VERSION
 changie merge           # regenerates CHANGELOG.md
-git add -A && git commit -m "Release vX.Y.Z"
-git tag vX.Y.Z && git push && git push --tags
+git add -A && git commit -m "X.Y.Z"
+git tag -a vX.Y.Z -m "vX.Y.Z" && git push && git push --tags
 ```
 
 Pushing the tag runs `.github/workflows/build-exe.yml`, which checks the tag
-matches `VERSION`, builds `square_impact.exe` with adb bundled, and publishes a
+matches `VERSION`, builds the Windows, macOS and Linux executables, and publishes a
 GitHub Release using `.changes/vX.Y.Z.md` as the notes.
 
 While the project is `0.x`, breaking changes bump the minor version. See
