@@ -373,7 +373,7 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
     pending, first_at, last_scan = [], 0.0, 0.0
     declined = set()   # boards that had nothing to add to the shot in hand (no ball, failed read)
 
-    shown = [None]
+    shown = [""]
 
     def report():   # only when it changes, so the console isn't flooded
         text = ("   ".join(f"{b} {BOARD_NAMES[b]}: {state.get(b, '')}" for b in sorted(workers))
@@ -393,7 +393,7 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
             except Exception:  # noqa: BLE001 - a replay without its card beats no replay
                 traceback.print_exc()
         out_dir = save_shot(segs, info, pp)
-        if pp:
+        if pp and pureplay:
             pureplay.bind(pp["shotId"], out_dir, pp)
         summary = "  |  ".join(p[2] + "".join("; " + n for n in p[3]) for p in pending)
         if pureplay:
@@ -402,10 +402,14 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
         emit("shot", out_dir, summary, t_shot, info)
 
         def extras():   # not on the critical path: the clip is already showing
-            write_impact_snapshot(out_dir, render_settings())
-            emit("snapshot", out_dir)
-            write_sheets(out_dir)
-        threading.Thread(target=extras, daemon=True).start()
+            try:
+                write_impact_snapshot(out_dir, render_settings())
+                emit("snapshot", out_dir)
+                write_sheets(out_dir)
+            except OSError as e:   # disk full, or the shot was deleted meanwhile
+                print(f"couldn't write the still or the contact sheets: {e}", flush=True)
+        # a lone `shot` exits next: not a daemon then, or it would be cut off mid-file
+        threading.Thread(target=extras, daemon=not once).start()
         return out_dir
 
     def flush():
@@ -415,7 +419,7 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
         except Exception as e:  # noqa: BLE001 - e.g. disk full: say so, and be ready for the next shot
             traceback.print_exc()
             emit("status", f"couldn't save or show that shot: {e}")
-            shown[0] = None
+            shown[0] = ""
             return None
         finally:
             pending.clear()

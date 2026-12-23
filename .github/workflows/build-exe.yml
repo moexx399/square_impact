@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # needed to create the release on tags
+  contents: read
 
 jobs:
   build:
@@ -125,6 +125,8 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write   # to create the release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

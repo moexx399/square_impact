@@ -5,6 +5,7 @@ logread). Nothing is written, pushed, or staged on the device."""
 
 import collections
 import glob
+import io
 import os
 import queue
 import re
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import cast
 
 from .common import ADB_NAME, FROZEN, MACOS, WINDOWS, data_dir
 
@@ -64,7 +66,7 @@ def bundled_adb():
     that keeps running after we exit, so it must not run from PyInstaller's temp
     folder (deleted on exit): copy it once to the per-user data folder
     (data_dir()/adb) and run it there."""
-    src = os.path.join(sys._MEIPASS, "adb")
+    src = os.path.join(sys._MEIPASS, "adb")  # pyright: ignore[reportAttributeAccessIssue]
     dst = os.path.join(data_dir(), "adb")
     os.makedirs(dst, exist_ok=True)
     for name in os.listdir(src):
@@ -80,7 +82,7 @@ def bundled_adb():
     return adb
 
 
-ADB = None
+ADB = ""         # the adb to run: set from find_adb() when a command starts
 _CHILDREN = []   # adb clients we started that may still run (each holds a shell session on the Omni)
 _CHILDREN_LOCK = threading.Lock()
 
@@ -138,7 +140,7 @@ def stop_children_at_exit():
         globals()["_JOB"] = job   # the handle must stay open for our whole lifetime
 
 
-SERIAL = None  # default device for single-board commands (set when several are connected)
+SERIAL: str | None = None  # default device for single-board commands (set when several are connected)
 
 
 def adb_args(serial, *args):
@@ -225,9 +227,10 @@ class Stream:
     the next shot) that only counts from the marker on."""
 
     def __init__(self, cmd, need, serial=None, waits=False):
-        self.need = need            # payload bytes, or callable(header) -> bytes
-        self.header = self.payload = self.error = None
-        self.t_marker = None
+        self.need = need            # payload bytes
+        self.header, self.payload = "", b""
+        self.error: Exception | None = None
+        self.t_marker = 0.0
         self.heard = None if waits else time.time()   # last sign of life; None: may stay silent
         self.p = spawn(adb_args(serial, "shell", cmd), stdout=subprocess.PIPE)
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -235,11 +238,12 @@ class Stream:
 
     def _run(self):
         buf = bytearray()
-        start = eol = None
-        lfs = scanned = need = 0
+        start, eol, need = None, b"\n", self.need
+        lfs = scanned = 0
+        out = cast(io.BufferedReader, self.p.stdout)
         try:
             while True:
-                chunk = self.p.stdout.read1(1 << 20)
+                chunk = out.read1(1 << 20)
                 if not chunk:
                     break
                 buf += chunk
@@ -255,7 +259,6 @@ class Stream:
                     eol = line[len(body):]
                     self.header = body.decode("latin-1").strip()
                     self.t_marker = self.heard = time.time()
-                    need = self.need(self.header) if callable(self.need) else self.need
                     start = scanned = nl + 1
                 lfs += buf.count(b"\n", scanned)
                 scanned = len(buf)
@@ -265,6 +268,7 @@ class Stream:
             self.error = e
         finally:
             self.kill()
+            out.close()
         if start is None:
             self.error = self.error or DeviceError("no data received from device")
             return
@@ -392,7 +396,11 @@ class LogWatcher:
         self.thread.start()
 
     def _run(self):
-        for raw in self.p.stdout:
+        with cast(io.BufferedReader, self.p.stdout) as out:
+            self._follow(out)
+
+    def _follow(self, out):
+        for raw in out:
             line = raw.decode("latin-1").strip()
             self.last_line = time.time()
             if self.started is None:

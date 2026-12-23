@@ -24,7 +24,7 @@ from .shots import latest_capture, saved_shots, shot_meta
 
 def _page(name):
     """An HTML page shipped in square_impact/pages/ (bundled into the exe too)."""
-    return resources.files(__package__).joinpath(f"pages/{name}").read_text(encoding="utf-8")
+    return resources.files("square_impact").joinpath(f"pages/{name}").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- OBS overlay
@@ -107,7 +107,7 @@ def serve_overlay(ov, port):
     import http.server
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def send(self, code, ctype, body):
@@ -121,7 +121,7 @@ def serve_overlay(ov, port):
         def local_host(self):
             """Only requests addressed to this machine by name: a web page can't
             reach the settings through a DNS name it points at 127.0.0.1."""
-            port = self.server.server_address[1]
+            port = self.connection.getsockname()[1]
             return self.headers.get("Host", "") in (f"localhost:{port}", f"127.0.0.1:{port}")
 
         def send_json(self, code, obj):
@@ -131,7 +131,7 @@ def serve_overlay(ov, port):
             path = self.path.split("?")[0]
             if path not in ("/api/settings", "/api/preview"):
                 return self.send(404, "text/plain", b"not found\n")
-            port = self.server.server_address[1]
+            port = self.connection.getsockname()[1]
             origin = self.headers.get("Origin")
             # JSON only (a cross-site form can't send it without the browser asking
             # first, which we never answer), from our own page if an origin is given

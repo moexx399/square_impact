@@ -664,7 +664,7 @@ def pureplay_monitor():
           f"{PUREPLAY_TOKEN})\nCtrl+C to stop.", flush=True)
     client = PureplayClient(log=lambda t: print(t, flush=True), on_event=on_event).start()
     try:
-        while client.thread.is_alive():
+        while client.thread and client.thread.is_alive():
             client.thread.join(timeout=0.5)
     except KeyboardInterrupt:
         pass

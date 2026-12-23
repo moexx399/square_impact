@@ -1,0 +1,4 @@
+# Development tools, pinned so CI and your checkout agree. Nothing here is needed to run square_impact.
+coverage==7.18.0
+pyright==1.1.414
+ruff==0.17.8
