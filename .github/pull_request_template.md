@@ -10,7 +10,7 @@
 
 - [ ] **Read-only:** nothing in this change writes to, pushes to, or reconfigures the Omni
 - [ ] `python -m unittest discover -s tests` passes (and new logic has tests where it can run offline)
-- [ ] `ruff check .` passes
+- [ ] `ruff check .` and `pyright` pass
 - [ ] Changelog entry added with `changie new` (or the PR is labelled `skip-changelog` for docs/CI-only changes)
-- [ ] README / CONTRIBUTING updated if behaviour or commands changed
-- [ ] No new runtime dependencies (standard library only)
+- [ ] `wiki/`, README or CONTRIBUTING updated if behaviour, commands or settings changed
+- [ ] No new runtime dependencies (standard library, plus optional numpy)

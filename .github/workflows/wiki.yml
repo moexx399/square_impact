@@ -1,0 +1,39 @@
+# Publishes wiki/ to the GitHub wiki when it changes on main (or run it by hand).
+# GitHub only creates the wiki's repository once a first page has been saved in the
+# web UI (Wiki tab -> Create the first page); until then this only warns.
+name: wiki
+
+on:
+  push:
+    branches: [main]
+    paths: ["wiki/**", docs/publish_wiki.py, .github/workflows/wiki.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # the wiki is part of the repository's contents
+
+concurrency: wiki
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          url="https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.wiki.git"
+          if ! git clone --quiet --depth 1 "$url" out 2>/dev/null; then
+            echo "::warning::The wiki has no pages yet, so nothing was published. Save a first page at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/wiki, then run this workflow again."
+            exit 0
+          fi
+          python3 docs/publish_wiki.py out
+          cd out
+          git add -A
+          if git diff --cached --quiet; then echo "already up to date"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Update from $GITHUB_REPOSITORY@${GITHUB_SHA::7}"
+          git push --quiet
