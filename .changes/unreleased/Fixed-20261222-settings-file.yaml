@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'Saving settings over a square_impact.json with a typo keeps a copy as square_impact.json.bak, and saves made at the same time no longer undo each other'
+time: 2026-12-22T00:00:00.000000-06:00

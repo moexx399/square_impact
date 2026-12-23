@@ -15,3 +15,5 @@ release/
 square_impact-windows.zip
 square_impact.ico
 square_impact.json
+.coverage
+htmlcov/

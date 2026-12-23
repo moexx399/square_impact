@@ -1687,7 +1687,27 @@ class NumpyMatchesPurePython(unittest.TestCase):
         fast = fn(*args, **kwargs)
         with mock.patch.object(imaging, "np", None):
             slow = fn(*args, **kwargs)
-        self.assertTrue(fast == slow, f"numpy and pure Python differ: {fn.__name__}")   # no megabyte diffs
+        if fast != slow:   # not assertEqual: a diff of megabytes takes minutes
+            self.fail(self.explain(fn, args, kwargs, fast, slow))
+
+    def explain(self, fn, args, kwargs, fast, slow):
+        """Where the two results differ, and whether each comes out the same
+        again: a difference that doesn't repeat isn't in the arithmetic."""
+        from unittest import mock
+        fast_again = fn(*args, **kwargs)
+        with mock.patch.object(imaging, "np", None):
+            slow_again = fn(*args, **kwargs)
+        where = f"{fast!r:.200} vs {slow!r:.200}"
+        if isinstance(fast, list) and isinstance(slow, list) and len(fast) == len(slow):
+            k = next(i for i, (a, b) in enumerate(zip(fast, slow)) if a != b)
+            where = f"item {k}: {fast[k]!r:.200} vs {slow[k]!r:.200}"
+            if isinstance(fast[k], bytes) and len(fast[k]) == len(slow[k]):
+                px = [(i, a, b) for i, (a, b) in enumerate(zip(fast[k], slow[k])) if a != b]
+                where = f"frame {k}, {len(px)} pixels, first (index, numpy, pure) {px[:5]}"
+        params = [a for a in (*args, *kwargs.items()) if not isinstance(a, (bytes, list))]
+        return (f"numpy and pure Python differ in {fn.__name__}{params!r:.400}: {where}. Run again: "
+                f"numpy {'the same' if fast_again == fast else 'CHANGED'}, "
+                f"pure Python {'the same' if slow_again == slow else 'CHANGED'}")
 
     def clips(self):
         rng = random.Random(8)
@@ -1802,6 +1822,7 @@ class NumpyMatchesPurePython(unittest.TestCase):
             self.both(imaging.ball_path, frames, W, H, "r1", imaging.resting_ball(frames, W, H, "r1"))
             self.both(imaging.find_impact_ordered, frames, W, H)
             self.both(imaging.find_impact_ordered, frames, W, H, earliest=5)
+
 
 class PureFallback(unittest.TestCase):
     def test_runs_without_numpy(self):

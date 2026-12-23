@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'Capture carries on when a camera board is unplugged at a bad moment, a read from the Omni stalls, or a shot can''t be saved (it used to stop until restarted)'
+time: 2026-12-22T00:00:00.000000-06:00

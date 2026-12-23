@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import threading
 
@@ -136,6 +137,7 @@ SETTINGS = [
 SETTING = {s["key"]: s for s in SETTINGS}
 PAGE_SETTINGS = [s["key"] for s in SETTINGS if s["group"] == "OBS overlay" and s["key"] != "port"]
 CONFIG = {"file": {}, "cli": {}, "warnings": []}   # what the file and the command line set
+_SAVE_LOCK = threading.Lock()      # one save at a time: each reads the file, changes it, writes it back
 CONFIG_EVENT = threading.Event()   # set when settings are saved, for viewers to re-render
 
 
@@ -160,8 +162,10 @@ def coerce_setting(key, value):
         raise ValueError("must be a number")
     try:
         v = float(value)
-    except ValueError:
+    except (ValueError, OverflowError):
         raise ValueError("must be a number") from None
+    if not math.isfinite(v):   # JSON as Python reads it allows NaN and Infinity
+        raise ValueError("must be a number")
     if kind == "int":
         if v != int(v):
             raise ValueError("must be a whole number")
@@ -230,16 +234,24 @@ def read_config_file(path=None):
 
 
 def load_settings(cli=None):
-    """Read the config file, take the command line's overrides, apply both."""
+    """Read the config file, take the command line's overrides, apply both.
+    ValueError for a bad command-line value (nothing is applied then)."""
+    overrides = {}
+    for k, v in (cli or {}).items():
+        try:
+            overrides[k] = coerce_setting(k, v)
+        except ValueError as e:
+            raise ValueError(f"{k} {e}") from None
     valid, _, warnings = read_config_file()
-    CONFIG.update(file=valid, cli=dict(cli or {}), warnings=warnings)
+    CONFIG.update(file=valid, cli=overrides, warnings=warnings)
     apply_settings()
     return warnings
 
 
 def save_settings(changes):
     """Validate and save {key: value} to the config file (None removes a key,
-    i.e. back to the default), keeping anything else in it, then apply.
+    i.e. back to the default), keeping anything else in it, then apply. A file
+    that can't be read (a typo) is copied to square_impact.json.bak first.
     Returns {key: error} (nothing saved) or {} on success."""
     errors, clean = {}, {}
     for k, v in changes.items():
@@ -255,19 +267,22 @@ def save_settings(changes):
             errors[k] = str(e)
     if errors:
         return errors
-    _, raw, _ = read_config_file()
-    for k, v in clean.items():
-        if v is None:
-            raw.pop(k, None)
-        else:
-            raw[k] = v
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:   # write then swap: never a half-written file
-        json.dump(raw, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, CONFIG_PATH)
-    CONFIG["file"] = read_config_file()[0]
-    apply_settings()
+    with _SAVE_LOCK:
+        _, raw, warnings = read_config_file()
+        if warnings and not raw:   # there's a file, but nothing in it could be read
+            shutil.copy2(CONFIG_PATH, CONFIG_PATH + ".bak")
+        for k, v in clean.items():
+            if v is None:
+                raw.pop(k, None)
+            else:
+                raw[k] = v
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:   # write then swap: never a half-written file
+            json.dump(raw, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, CONFIG_PATH)
+        CONFIG["file"], _, CONFIG["warnings"] = read_config_file()
+        apply_settings()
     CONFIG_EVENT.set()
     return {}
 

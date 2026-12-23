@@ -29,6 +29,14 @@ BOARD_MODE = {"r1": "LM", "r2": "SP"}
 SNAPSHOT_MIN = 40   # above this many frames per camera, snapshot the span in one dd
 
 
+class DeviceError(RuntimeError):
+    """The Omni (or adb) didn't do what was asked; the text says what went wrong."""
+
+
+SHELL_TIMEOUT = 15   # seconds for a short device command (hostname, cat, grep)
+STREAM_STALL = 20    # seconds a frame read may go without any data (reading a whole ring into dd takes a few)
+
+
 # ---------------------------------------------------------------- adb helpers
 
 def find_adb():
@@ -73,13 +81,15 @@ def bundled_adb():
 
 
 ADB = None
-_CHILDREN = []   # adb clients we started (each holds a shell session on the Omni)
+_CHILDREN = []   # adb clients we started that may still run (each holds a shell session on the Omni)
+_CHILDREN_LOCK = threading.Lock()
 
 
 def spawn(args, **kw):
     """Popen that's stopped when square_impact exits (see stop_children_at_exit)."""
     p = subprocess.Popen(args, **kw)
-    _CHILDREN.append(p)
+    with _CHILDREN_LOCK:   # drop the finished ones: a shot starts several, a session runs for hours
+        _CHILDREN[:] = [c for c in _CHILDREN if c.poll() is None] + [p]
     return p
 
 
@@ -138,7 +148,15 @@ def adb_args(serial, *args):
 
 
 def shell(cmd, serial=None):
-    out = subprocess.run(adb_args(serial, "shell", cmd), capture_output=True, check=True).stdout
+    """A short device command's output. DeviceError if it fails or hangs."""
+    try:
+        out = subprocess.run(adb_args(serial, "shell", cmd), capture_output=True, check=True,
+                             timeout=SHELL_TIMEOUT).stdout
+    except subprocess.TimeoutExpired:
+        raise DeviceError(f"the Omni didn't answer within {SHELL_TIMEOUT} s") from None
+    except subprocess.CalledProcessError as e:
+        why = (e.stderr or b"").decode("utf-8", "replace").strip()
+        raise DeviceError(f"adb couldn't run a command on the Omni: {why or e}") from None
     return out.decode("latin-1").replace("\r", "")
 
 
@@ -162,7 +180,7 @@ def connected_boards():
         if serial not in _board_of_serial:
             try:
                 _board_of_serial[serial] = shell("hostname", serial).strip()
-            except (OSError, subprocess.CalledProcessError):
+            except (OSError, DeviceError, subprocess.SubprocessError):
                 continue
         if _board_of_serial[serial] in BOARD_MODE:
             boards[_board_of_serial[serial]] = serial
@@ -200,12 +218,17 @@ class Stream:
     Raw bytes come back over the adb pty with CRs inserted before every LF (by
     the pty unless `stty -opost`, and by adb.exe on Windows). The marker line
     ends the same way, so it tells us the exact insertion; since every LF
-    carries it, stripping it is lossless."""
+    carries it, stripping it is lossless.
 
-    def __init__(self, cmd, need, serial=None):
+    result() gives up when no data has arrived for STREAM_STALL seconds, so a
+    stuck adb session can't stop capture. With `waits` (the command waits for
+    the next shot) that only counts from the marker on."""
+
+    def __init__(self, cmd, need, serial=None, waits=False):
         self.need = need            # payload bytes, or callable(header) -> bytes
         self.header = self.payload = self.error = None
         self.t_marker = None
+        self.heard = None if waits else time.time()   # last sign of life; None: may stay silent
         self.p = spawn(adb_args(serial, "shell", cmd), stdout=subprocess.PIPE)
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -220,6 +243,8 @@ class Stream:
                 if not chunk:
                     break
                 buf += chunk
+                if self.heard is not None:
+                    self.heard = time.time()
                 if start is None:
                     m = buf.find(MARKER)
                     nl = buf.find(b"\n", m) if m >= 0 else -1
@@ -229,7 +254,7 @@ class Stream:
                     body = line.rstrip(b"\r\n")
                     eol = line[len(body):]
                     self.header = body.decode("latin-1").strip()
-                    self.t_marker = time.time()
+                    self.t_marker = self.heard = time.time()
                     need = self.need(self.header) if callable(self.need) else self.need
                     start = scanned = nl + 1
                 lfs += buf.count(b"\n", scanned)
@@ -241,11 +266,11 @@ class Stream:
         finally:
             self.kill()
         if start is None:
-            self.error = self.error or RuntimeError("no data received from device")
+            self.error = self.error or DeviceError("no data received from device")
             return
         data = bytes(buf[start:]).replace(eol, b"\n")
         if len(data) < need:
-            self.error = RuntimeError(f"short read: {len(data)} of {need} bytes")
+            self.error = DeviceError(f"short read: {len(data)} of {need} bytes")
         self.payload = data[:need]
 
     def kill(self):
@@ -254,24 +279,37 @@ class Stream:
         self.p.wait()
 
     def result(self):
-        self.thread.join()
+        """(header, payload). DeviceError if the read failed, came up short or stalled."""
+        while self.thread.is_alive():
+            self.thread.join(timeout=0.2)
+            if self.thread.is_alive() and self.heard is not None and time.time() - self.heard > STREAM_STALL:
+                self.kill()
+                raise DeviceError(f"no data from the Omni for {STREAM_STALL:.0f} s")
         if self.error:
             raise self.error
         return self.header, self.payload
 
 
 def device_layout(serial=None):
-    """Frame geometry for a board (default: the SERIAL device), from its sqocam.cfg."""
+    """Frame geometry for a board (default: the SERIAL device), from its
+    sqocam.cfg. DeviceError if it isn't an Omni board or the file isn't as expected
+    (still booting, or changed by a firmware update)."""
     board = shell("hostname", serial).strip()
     mode = BOARD_MODE.get(board)
     if not mode:
-        sys.exit(f"unknown board '{board}' (expected r1 or r2)")
+        raise DeviceError(f"unknown board '{board}' (expected r1 or r2)")
     cfg = dict(re.findall(r"^(\w+)\s*=\s*(\S+)", shell("cat /tmp/sqocam.cfg", serial), re.M))
-    w, h = int(cfg[f"{mode}_CAM_W"]), int(cfg[f"{mode}_CAM_H"])
-    stride = 1 << (w * h - 1).bit_length()
-    assert (w * h) % DD_BS == 0 and stride % DD_BS == 0
-    return {"board": board, "mode": mode, "w": w, "h": h, "stride": stride,
-            "fps": float(cfg[f"{mode}_CAM_RFPS"]), "nbuf": int(cfg[f"{mode}_CAM_NBUF"]),
+    try:
+        w, h, nbuf = (int(cfg[f"{mode}_CAM_{k}"]) for k in ("W", "H", "NBUF"))
+        fps = float(cfg[f"{mode}_CAM_RFPS"])
+    except KeyError as e:
+        raise DeviceError(f"{board}: {e.args[0]} is missing from /tmp/sqocam.cfg") from None
+    except ValueError as e:
+        raise DeviceError(f"{board}: unexpected value in /tmp/sqocam.cfg ({e})") from None
+    if min(w, h, nbuf, fps) <= 0 or (w * h) % DD_BS:
+        raise DeviceError(f"{board}: unsupported frame layout {w}x{h}, {nbuf} buffers, {fps:g} fps")
+    stride = 1 << (w * h - 1).bit_length()   # the next power of two, so a multiple of DD_BS too
+    return {"board": board, "mode": mode, "w": w, "h": h, "stride": stride, "fps": fps, "nbuf": nbuf,
             "serial": serial or SERIAL}
 
 
@@ -301,7 +339,7 @@ def read_frames(lay, idxs, cams=(0, 1), wait_shot=False):
         need = len(skips) * frame
     cmd = "stty -opost; " + (shot_trigger(dump) if wait_shot else dump)
 
-    s = Stream(cmd, need)
+    s = Stream(cmd, need, waits=wait_shot)
     _, data = s.result()
     print(f"  {len(idxs) * len(cams)} frames in {time.time() - s.t_marker:.1f}s"
           + (" (snapshot)" if snapshot else ""))

@@ -256,6 +256,16 @@ def sqocam_ball_speed(info):
     return float(m[1]) if m else None
 
 
+def clean_snapshot(d):
+    """A state snapshot with only well-formed parts kept: it's remembered and
+    read again for every shot, so one bad field would break each of them."""
+    def dicts(v):
+        return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+    out = {k: v for k, v in d.items() if k not in ("shot", "hole") or isinstance(v, dict)}
+    out["players"] = [{**p, "bag": dicts(p.get("bag"))} for p in dicts(d.get("players"))]
+    return out
+
+
 class PureplayClient:
     """Follows a Pureplay round over its Accessory API, in a background thread.
 
@@ -320,7 +330,8 @@ class PureplayClient:
         try:
             os.makedirs(os.path.dirname(self.token_path) or ".", exist_ok=True)
             tmp = self.token_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
+            private = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # only for this user
+            with open(private, "w", encoding="utf-8") as fh:
                 json.dump({"token": token, "clientId": client_id}, fh)
             os.replace(tmp, self.token_path)
         except OSError as e:
@@ -350,7 +361,7 @@ class PureplayClient:
             except (ConnectionRefusedError, TimeoutError):
                 self.set_status(f"Pureplay: not reachable at {where}. Is it running, with Settings > "
                                 f"Accessories > Allow apps from set to This PC (or Your network)?")
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:   # or it makes no sense
                 if not self.stop_ev.is_set():
                     self.set_status(f"Pureplay: connection to {where} failed ({e}); retrying")
             finally:
@@ -440,7 +451,15 @@ class PureplayClient:
                     asked = time.time()
                     self._send(ws, "state.get", id_="keepalive")
                 continue
+            self.handle(ws, msg)
+
+    def handle(self, ws, msg):
+        """One message from Pureplay. One that isn't shaped as the API says is
+        skipped: it mustn't end the thread that follows the round."""
+        try:
             self._message(ws, msg)
+        except (AttributeError, TypeError, KeyError, ValueError) as e:
+            self.log(f"Pureplay: skipped a message square_impact doesn't understand ({e})")
 
     def _message(self, ws, msg):
         kind, data = msg.get("type"), msg.get("data") or {}
@@ -516,7 +535,7 @@ class PureplayClient:
         changed = None
         with self.cond:
             if name == "state.snapshot":
-                self.state = d
+                self.state = d = clean_snapshot(d)
                 cur = d.get("shot") or {}
                 if cur.get("shotId"):
                     self._fill(self._record(cur["shotId"]))
