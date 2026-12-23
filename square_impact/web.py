@@ -32,6 +32,7 @@ def _page(name):
 OVERLAY_PAGE = _page("overlay.html")
 
 
+MAX_POST = 65536   # bytes; the settings are a few kB at most
 OVERLAY_PING = 5   # seconds between keep-alive pings on /events (the page reconnects after 15 s without)
 
 SETTINGS_PAGE = _page("settings.html")
@@ -140,7 +141,10 @@ def serve_overlay(ov, port):
                 return self.send_json(403, {"error": "forbidden"})
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                changes = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
+                if not 0 <= n <= MAX_POST:
+                    self.close_connection = True   # the body is left unread
+                    return self.send_json(413, {"error": "request too large"})
+                changes = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(changes, dict):
                     raise ValueError
             except ValueError:

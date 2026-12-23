@@ -12,7 +12,8 @@ from .common import USER_DIR
 
 
 SHOTS_DIR = os.path.join(USER_DIR, "shots")
-KEEP_CAPTURES = 5   # older capture folders in shots/ are deleted after each save
+KEEP_CAPTURES = 5   # set from settings: keep_captures
+CAPTURE_NAME = re.compile(r"\d{8}_\d{6}_")   # how every capture folder's name starts
 
 
 def save_shot(segments, info="", pureplay=None):
@@ -69,9 +70,11 @@ def load_shot(shot_dir):
 def prune_captures(keep=None):
     """Delete all but the newest `keep` (default KEEP_CAPTURES) capture folders
     in shots/ (folder names start with a YYYYMMDD_HHMMSS timestamp, so name
-    order is time order)."""
+    order is time order). Folders named anything else are left alone: renaming
+    a shot keeps it."""
     keep = keep or KEEP_CAPTURES
-    dirs = sorted(d for d in glob.glob(os.path.join(SHOTS_DIR, "*")) if os.path.isdir(d))
+    dirs = sorted(d for d in glob.glob(os.path.join(SHOTS_DIR, "*"))
+                  if CAPTURE_NAME.match(os.path.basename(d)) and os.path.isdir(d))
     for d in dirs[:-keep]:
         shutil.rmtree(d, ignore_errors=True)
 

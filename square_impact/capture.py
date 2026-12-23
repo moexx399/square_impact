@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -11,8 +12,8 @@ import traceback
 
 from . import imaging, shots
 from .device import (
-    BOARD_NAMES, FRAME_BASE, LogWatcher, MARKER, SNAPSHOT_MIN, Stream, connected_boards, device_layout,
-    omni_connected, read_frames, sqocam_text,
+    BOARD_NAMES, DeviceError, FRAME_BASE, LogWatcher, MARKER, SNAPSHOT_MIN, Stream, connected_boards,
+    device_layout, omni_connected, read_frames, sqocam_text,
 )
 from .imaging import (
     contact_sheet, find_impact_ordered, motion, ring_seam, write_impact_snapshot, write_sheets,
@@ -64,14 +65,21 @@ def fetch_window(lay, cams, start, n, parts=None):
     parts = parts or SESSIONS
     nb, st, fb = lay["nbuf"], lay["stride"], lay["w"] * lay["h"]
     bounds = [n * k // parts for k in range(parts + 1)]
-    jobs = [(cam, o0, o1 - o0, Stream(snapshot_cmd(lay, cam, start + o0, o1 - o0),
-                                      (o1 - o0) * st, lay.get("serial")))
-            for cam in cams for o0, o1 in zip(bounds, bounds[1:])]
-    frames = {cam: [None] * n for cam in cams}
-    for cam, o0, k, s in jobs:
-        _, data = s.result()
-        for j in range(k):
-            frames[cam][o0 + j] = data[j * st:j * st + fb]
+    frames = {cam: [b""] * n for cam in cams}
+    jobs = []
+    try:
+        for cam in cams:
+            for o0, o1 in zip(bounds, bounds[1:]):
+                cmd = snapshot_cmd(lay, cam, start + o0, o1 - o0)
+                jobs.append((cam, o0, o1 - o0, Stream(cmd, (o1 - o0) * st, lay.get("serial"))))
+        for cam, o0, k, s in jobs:
+            _, data = s.result()
+            for j in range(k):
+                frames[cam][o0 + j] = data[j * st:j * st + fb]
+    except BaseException:   # one failed: the shot is lost, so don't leave the others reading
+        for *_, s in jobs:
+            s.kill()
+        raise
     return frames, [(start + p) % nb for p in range(n)]
 
 
@@ -279,6 +287,7 @@ def impact(shot_dir=None, pad=30):
 
 # ---------------------------------------------------------------- capture loops
 
+SCAN_EVERY = 5.0    # seconds between checks for boards plugged in or unplugged
 PAIR_WINDOW = 8.0   # seconds to wait for the other board's capture of the same shot
 SQOCAM_RESULT_WAIT = 1.5  # r1 logs its measurements ~0.5 s after the shot line
 
@@ -337,7 +346,8 @@ def board_loop(lay, cams, pad, out_q, stop):
                 if stop.is_set():
                     break
                 if omni_connected(serial):
-                    traceback.print_exc()
+                    if not isinstance(e, DeviceError):   # those explain themselves
+                        traceback.print_exc()
                     out_q.put(("error", board, str(e)))
             out_q.put(("armed", board))
     finally:
@@ -354,10 +364,14 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
     Reports through emit(kind, ...): ("status", text) and
     ("shot", out_dir, summary, t_shot, sqocam_text). With once=True, returns
     the folder of the first shot. With a PureplayClient, each shot is matched
-    to the Pureplay shot launched at the same time and saved with it."""
+    to the Pureplay shot launched at the same time and saved with it.
+
+    One shot or board going wrong (unplugged mid-read, disk full) is reported
+    and the session carries on."""
     q = queue.Queue()
-    workers, state, serials = {}, {}, {}
-    pending, first_at, last_scan = [], None, 0.0
+    workers, state = {}, {}
+    pending, first_at, last_scan = [], 0.0, 0.0
+    declined = set()   # boards that had nothing to add to the shot in hand (no ball, failed read)
 
     shown = [None]
 
@@ -372,7 +386,12 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
         segs = [p[1] for p in sorted(pending, key=lambda p: p[0])]   # r1 before r2
         info = next((s.get("sqocam") for s in segs if s.get("sqocam")), "")
         t_shot = min(p[4] for p in pending)
-        pp = pureplay.match(t_shot, sqocam_ball_speed(info)) if pureplay else None
+        pp = None
+        if pureplay:
+            try:
+                pp = pureplay.match(t_shot, sqocam_ball_speed(info))
+            except Exception:  # noqa: BLE001 - a replay without its card beats no replay
+                traceback.print_exc()
         out_dir = save_shot(segs, info, pp)
         if pp:
             pureplay.bind(pp["shotId"], out_dir, pp)
@@ -389,13 +408,29 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
         threading.Thread(target=extras, daemon=True).start()
         return out_dir
 
+    def flush():
+        """Save and show the shot in hand. Its folder, or None if that failed."""
+        try:
+            return finish()
+        except Exception as e:  # noqa: BLE001 - e.g. disk full: say so, and be ready for the next shot
+            traceback.print_exc()
+            emit("status", f"couldn't save or show that shot: {e}")
+            shown[0] = None
+            return None
+        finally:
+            pending.clear()
+            declined.clear()
+
     while not stop.is_set():
-        if time.time() - last_scan > 5:
+        if time.time() - last_scan > SCAN_EVERY:
             last_scan = time.time()
             for b, serial in connected_boards().items():
                 if b not in workers or not workers[b].is_alive():
-                    lay = device_layout(serial)
-                    serials[b] = serial
+                    try:
+                        lay = device_layout(serial)
+                    except (OSError, DeviceError, subprocess.SubprocessError) as e:
+                        print(f"{b}: {e}; trying again", flush=True)   # unplugged, or still booting
+                        continue
                     workers[b] = threading.Thread(target=board_loop, args=(lay, cams, pad, q, stop),
                                                   daemon=True)
                     workers[b].start()
@@ -404,10 +439,10 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
                 del workers[b]
                 state.pop(b, None)
             report()
-        if pending and ({p[0] for p in pending} >= set(workers) or time.time() - first_at > PAIR_WINDOW):
-            out_dir = finish()
-            pending, first_at = [], None
-            if once:
+        if pending and ({p[0] for p in pending} | declined >= set(workers)
+                        or time.time() - first_at > PAIR_WINDOW):
+            out_dir = flush()
+            if once and out_dir:
                 return out_dir
         try:
             msg = q.get(timeout=0.2)
@@ -418,15 +453,23 @@ def shot_manager(cams, pad, emit, stop, once=False, pureplay=None):
             state[b] = "armed"
         elif kind == "fetching":
             state[b] = "shot! fetching"
+            declined.discard(b)
         elif kind == "segment":
+            if any(p[0] == b for p in pending):   # the next shot already: the other board isn't coming
+                out_dir = flush()
+                if once and out_dir:
+                    return out_dir
+            if not pending:
+                first_at = time.time()
             pending.append((b, msg[2], msg[3], msg[4], msg[5]))
-            first_at = first_at or time.time()
             state[b] = "captured"
         elif kind == "ignored":
             state[b] = "ignored (no ball in view)"
+            declined.add(b)
             print(msg[2], flush=True)
         elif kind == "error":
             state[b] = f"error: {msg[2]}"
+            declined.add(b)
         elif kind == "gone":
             workers.pop(b, None)
             state.pop(b, None)

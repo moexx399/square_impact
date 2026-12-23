@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'With both boards connected, a replay no longer waits 8 seconds when one of them saw no ball, and two quick shots are no longer merged into one'
+time: 2026-12-22T00:00:00.000000-06:00

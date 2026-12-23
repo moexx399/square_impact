@@ -17,7 +17,9 @@ from .capture import CAM_LISTS, impact, shot_once
 from .common import (
     EXE_NAME, FROZEN, HOMEBREW, MACOS, SCOOP, USER_DIR, WINDOWS, colour_available, data_dir, paint,
 )
-from .device import BOARD_MODE, connected_boards, device_layout, find_adb, status, stop_children_at_exit
+from .device import (
+    BOARD_MODE, DeviceError, connected_boards, device_layout, find_adb, status, stop_children_at_exit,
+)
 from .imaging import CROPS, accelerator, logo_rgba
 from .pureplay import pureplay_monitor, start_pureplay
 from .settings import load_settings
@@ -263,6 +265,10 @@ def self_update(force=False):
     url = asset["browser_download_url"]
     if not url.startswith(f"https://github.com/{REPO}/releases/download/"):
         sys.exit(f"unexpected download URL {url}; not updating")
+    digest = asset.get("digest") or ""  # GitHub publishes "sha256:<hex>" for release assets
+    if not digest.startswith("sha256:"):
+        sys.exit(f"release {tag} has no SHA-256 to check the download against; not updating. "
+                 f"Download it yourself: {RELEASES_PAGE}")
 
     print(f"updating {VERSION} -> {tag.lstrip('v')}")
     work = tempfile.mkdtemp(prefix="square_impact_update_")
@@ -278,13 +284,11 @@ def self_update(force=False):
                 if size:
                     print(f"\r  downloading {got / 1e6:5.1f} / {size / 1e6:.1f} MB", end="", flush=True)
         print()
-        digest = asset.get("digest") or ""  # GitHub publishes "sha256:<hex>" for release assets
-        if digest.startswith("sha256:"):
-            with open(zpath, "rb") as fh:
-                actual = hashlib.sha256(fh.read()).hexdigest()
-            if actual != digest.split(":", 1)[1]:
-                sys.exit("download failed its SHA-256 check; not updating")
-            print("  SHA-256 verified")
+        with open(zpath, "rb") as fh:
+            actual = hashlib.sha256(fh.read()).hexdigest()
+        if actual != digest.split(":", 1)[1]:
+            sys.exit("download failed its SHA-256 check; not updating")
+        print("  SHA-256 verified")
         with zipfile.ZipFile(zpath) as z:
             name = next((n for n in z.namelist() if n.lower().endswith(EXE_NAME)), None)
             if not name:
@@ -321,6 +325,14 @@ def self_update(force=False):
           f"  restart square_impact to use it. Release notes: {release.get('html_url', RELEASES_PAGE)}")
 
 
+def buffer_range(text):
+    """argparse type for --range: "A:B" -> (A, B), 0 <= A < B."""
+    m = re.fullmatch(r"(\d+):(\d+)", text)
+    if not m or int(m[1]) >= int(m[2]):
+        raise argparse.ArgumentTypeError(f"{text!r} isn't A:B with A below B (e.g. 120:150)")
+    return int(m[1]), int(m[2])
+
+
 def main():
     import multiprocessing
     multiprocessing.freeze_support()   # denoise worker processes inside the packaged exe
@@ -329,7 +341,8 @@ def main():
                                     "impact", "settings", "version", "update", "pureplay"])
     ap.add_argument("arg", nargs="?", help="sample: step N; view/impact: capture dir")
     ap.add_argument("--shot", action="store_true", help="sample/grab: wait for the next shot")
-    ap.add_argument("--range", metavar="A:B", help="sample: only buffers A..B-1 (e.g. 120:150)")
+    ap.add_argument("--range", metavar="A:B", type=buffer_range,
+                    help="sample: only buffers A..B-1 (e.g. 120:150)")
     ap.add_argument("--cam", choices=["0", "1", "top", "bottom", "both"], default=None,
                     help="0/top (upper, tilted down) or 1/bottom (lower, level); "
                          "default bottom for obs/live/shot (see settings), both otherwise")
@@ -370,18 +383,27 @@ def main():
     ap.add_argument("--force", action="store_true",
                     help="update: reinstall the latest release even if not newer")
     a = ap.parse_args()
+    if a.cmd == "sample" and a.arg is not None and not re.fullmatch(r"0*[1-9]\d*", a.arg):
+        ap.error(f"sample: the step must be a whole number above 0, not {a.arg!r}")
     cleanup_old_exe()
     if a.cmd == "version":
         return version_info()
     if a.cmd == "update":
         return self_update(a.force)
-    warnings = load_settings(cli_overrides(a))
+    try:
+        warnings = load_settings(cli_overrides(a))
+    except ValueError as e:
+        ap.error(str(e))
     banner(a.cmd)
     for w in warnings:
         print(paint("1;93", f"  ! {w}"), flush=True)
     upd = start_update_check() if update_check_enabled(a.no_update_check) else None
     try:
         return run(a)
+    except DeviceError as e:
+        sys.exit(str(e))
+    except KeyboardInterrupt:
+        sys.exit(130)   # Ctrl+C while waiting for a shot: how it's meant to be cancelled
     finally:
         if upd:
             upd.join(timeout=2)  # let a short command (status, view) still show the notice
@@ -438,7 +460,9 @@ def run(a):
     device.SERIAL = boards.get(a.board) or boards.get("r1") or next(iter(boards.values()), None)
     cams = CAM_LISTS[a.cam or "both"]
     nbuf = device_layout()["nbuf"]
-    lo, hi = (int(x) for x in a.range.split(":")) if a.range else (0, nbuf)
+    lo, hi = a.range or (0, nbuf)
+    if lo >= nbuf:
+        sys.exit(f"--range starts past the last buffer ({nbuf - 1})")
     cam_tag = "" if len(cams) == 2 else f"_cam{cams[0]}"
     if a.cmd == "sample":
         step = int(a.arg or 10)

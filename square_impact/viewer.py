@@ -50,6 +50,7 @@ class Viewer:
         self.root.configure(bg="#111")
         self.segs, self.play, self.dir, self.imgs = [], [], None, {}
         self.state = {"i": 0, "play": False}
+        self.timer = None   # the pending tick() while playing
         self.label = tk.Label(self.root, bg="#111")
         self.label.grid(row=0, column=0, padx=6, pady=6)
         self.info = tk.Label(self.root, fg="#ddd", bg="#111", font=("Consolas", 10), anchor="w",
@@ -87,8 +88,17 @@ class Viewer:
         if CONFIG_EVENT.is_set():
             CONFIG_EVENT.clear()
             if self.dir:
-                self.load(self.dir)
+                self.try_load(self.dir)
         self.root.after(300, self.watch_settings)
+
+    def try_load(self, shot_dir):
+        """load(), or a line in the status bar if the shot can't be read (e.g. already pruned)."""
+        try:
+            self.load(shot_dir)
+            return True
+        except (OSError, ValueError, KeyError) as e:
+            self.set_status(f"couldn't load {shot_dir}: {e}")
+            return False
 
     def set_status(self, text):
         self.status.configure(text=text)
@@ -138,18 +148,26 @@ class Viewer:
                 return self.show(i)
         self.show(0)
 
-    def step(self, d):
+    def stop(self):
         self.state["play"] = False
+        if self.timer is not None:   # or playing again within a tick would run two, at double speed
+            self.root.after_cancel(self.timer)
+            self.timer = None
+
+    def step(self, d):
+        self.stop()
         self.show(self.state["i"] + d)
 
     def tick(self):
         if self.state["play"]:
             self.show(self.state["i"] + 1)
-            self.root.after(int(1000 / self.speed.get()), self.tick)
+            self.timer = self.root.after(int(1000 / self.speed.get()), self.tick)
 
     def toggle(self):
-        self.state["play"] = not self.state["play"]
         if self.state["play"]:
+            self.stop()
+        else:
+            self.state["play"] = True
             self.tick()
 
     def save_png(self):
@@ -197,9 +215,11 @@ def live(cams, pad, pureplay=None):
                         v.set_pureplay(msg[2])
                 else:
                     _, out_dir, summary, t_shot, info = msg
-                    v.load(out_dir)
-                    shown["last"] = [f"last shot: {summary}; on screen "
-                                     f"{time.time() - t_shot:.1f}s after shot"] + ([info] if info else [])
+                    if v.try_load(out_dir):
+                        shown["last"] = [f"last shot: {summary}; on screen "
+                                         f"{time.time() - t_shot:.1f}s after shot"] + ([info] if info else [])
+                    else:
+                        shown["last"] = [f"couldn't show {out_dir}"]
         except queue.Empty:
             pass
         if pureplay and pureplay.status != shown["pp"]:
@@ -218,9 +238,6 @@ def live(cams, pad, pureplay=None):
     threading.Thread(target=shot_manager, args=(cams, pad, emit, stop),
                      kwargs={"pureplay": pureplay}, daemon=True).start()
     if os.path.isdir(shots.SHOTS_DIR) and glob.glob(os.path.join(shots.SHOTS_DIR, "*", "meta.json")):
-        try:
-            v.load(latest_capture())
-        except (OSError, ValueError, KeyError):
-            pass
+        v.try_load(latest_capture())
     pump()
     v.root.mainloop()

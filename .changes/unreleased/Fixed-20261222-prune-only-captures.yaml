@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'Only capture folders are deleted from shots/: a folder you renamed or added yourself is kept'
+time: 2026-12-22T00:00:00.000000-06:00
