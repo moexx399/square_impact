@@ -1,6 +1,7 @@
 """Command line: argument parsing, the startup banner, update check, self-update."""
 
 import argparse
+import io
 import json
 import os
 import re
@@ -92,10 +93,8 @@ def fancy_terminal():
 
 def banner(cmd):
     """Startup header: the logo (colour terminals only) with the title box beside it."""
-    try:
+    if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="replace")  # never crash on a non-UTF-8 console
-    except (AttributeError, ValueError):
-        pass
     title = f"square_impact  v{VERSION}"
     tagline = "instant high-speed replays from the Square Omni"
     width = max(len(title), len(tagline)) + 4
@@ -254,7 +253,7 @@ def self_update(force=False):
         sys.exit(f"couldn't reach GitHub to check for updates: {e}")
     tag = release.get("tag_name", "")
     new, ours = parse_version(tag), parse_version(VERSION)
-    if not new:
+    if not new or not ours:
         sys.exit(f"latest release tag {tag!r} isn't a version; not updating")
     if new <= ours and not force:
         print(f"already up to date: {VERSION} (latest release {tag})")
@@ -464,13 +463,14 @@ def run(a):
     if lo >= nbuf:
         sys.exit(f"--range starts past the last buffer ({nbuf - 1})")
     cam_tag = "" if len(cams) == 2 else f"_cam{cams[0]}"
+    step = 1
     if a.cmd == "sample":
         step = int(a.arg or 10)
         tag = f"every{step}" + (f"_{lo}-{hi}" if a.range else "") + cam_tag
         d = capture.capture(list(range(lo, min(hi, nbuf), step)), cams, a.shot, tag)
     else:
         d = capture.capture(list(range(nbuf)), cams, a.shot, "all" + cam_tag)
-    if a.shot and not a.range and (a.cmd == "grab" or step == 1):
+    if a.shot and not a.range and step == 1:
         d = impact(d, capture.CAPTURE_PAD)  # full ring of a shot: cut out the frames around impact
     if not a.no_view:
         view(d)

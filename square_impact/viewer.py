@@ -48,7 +48,8 @@ class Viewer:
         self.root.title(title)
         set_window_icon(self.root)
         self.root.configure(bg="#111")
-        self.segs, self.play, self.dir, self.imgs = [], [], None, {}
+        self.segs, self.play, self.imgs = [], [], {}
+        self.dir: str | None = None
         self.state = {"i": 0, "play": False}
         self.timer = None   # the pending tick() while playing
         self.label = tk.Label(self.root, bg="#111")
@@ -171,7 +172,7 @@ class Viewer:
             self.tick()
 
     def save_png(self):
-        if not self.play:
+        if not self.play or not self.dir:
             return
         si, fi = self.play[self.state["i"]]
         s = self.segs[si]

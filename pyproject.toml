@@ -38,7 +38,20 @@ packages = ["square_impact"]   # square_impact.py beside it is only the run-from
 [tool.setuptools.package-data]
 square_impact = ["pages/*.html"]
 
-# Development tools only: `pip install ruff` (not needed to run square_impact)
+# Development tools only: `pip install -r requirements-dev.txt` (not needed to run square_impact)
+[tool.pyright]
+include = ["square_impact"]
+pythonVersion = "3.10"
+typeCheckingMode = "basic"
+
+[tool.coverage.run]
+branch = true
+source = ["square_impact"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
 [tool.ruff]
 line-length = 110
 target-version = "py310"

@@ -9,6 +9,7 @@ import os
 import struct
 import threading
 import zlib
+from typing import Any, Literal, overload
 
 from .shots import load_shot
 
@@ -23,6 +24,7 @@ try:
     import numpy as np
 except ImportError:
     np = None
+np: Any   # for type checkers: the code below checks for None before using it
 
 
 def accelerator():
@@ -138,7 +140,11 @@ BLOB_MIN_BLOCKS = 4  # smallest blob (in 4x4 blocks) that can be the ball
 BLOB_MAX_ASPECT = 6
 
 
-def ball_blob(f, w, h, with_size=False):
+@overload
+def ball_blob(f, w, h, with_size: Literal[False] = False) -> tuple[float, float] | None: ...
+@overload
+def ball_blob(f, w, h, with_size: Literal[True]) -> tuple[float, float, int] | None: ...
+def ball_blob(f, w, h, with_size: bool = False) -> Any:
     """Centre (x, y) of the ball in one frame, or None if it isn't visible
     (with_size: (x, y, blocks)).
 
@@ -203,7 +209,10 @@ def rest_position(frames, w, h):
         first = [block_means(f, w, h) for f in frames[:8]]
         floor_min = [[min(b[y][x] for b in first) for x in range(len(first[0][0]))]
                      for y in range(len(first[0]))]
-    (bx, by), contrast = find_ball(floor_min)
+    pos, contrast = find_ball(floor_min)
+    if pos is None:   # a frame too small to hold a ball and the floor beside it
+        return [w // 2, h // 2], 0.0
+    bx, by = pos
     x, y = bx * BLOCK + 2, by * BLOCK + 2
     if contrast >= MIN_BALL_CONTRAST and len(frames) >= 2:
         # That's the best-scoring block, which can be well off centre: 15 px low on
@@ -237,7 +246,7 @@ def ball_path(frames, w, h, board=None, rest=None):
     # the ball is about the same size all clip; a much smaller blob (once the ball
     # has left the view: the club's marker or a glint) isn't it
     typical = sizes[len(sizes) // 2]
-    pos = [(b[0], b[1]) if b and b[2] >= 0.4 * typical else None for b in found]
+    pos: list[Any] = [(b[0], b[1]) if b and b[2] >= 0.4 * typical else None for b in found]   # (x, y) or None
     if rest and not pos[0]:   # not tracked at the start: it's resting there until it is
         first = next((i for i, p in enumerate(pos) if p), len(pos))
         pos[:first] = [tuple(rest)] * first
@@ -256,7 +265,8 @@ def ball_path(frames, w, h, board=None, rest=None):
             a = max(k for k in known if k < i)
             b = min(k for k in known if k > i)
             r = (i - a) / (b - a)
-            filled.append(tuple(pos[a][k] + (pos[b][k] - pos[a][k]) * r for k in (0, 1)))
+            (xa, ya), (xb, yb) = pos[a], pos[b]
+            filled.append((xa + (xb - xa) * r, ya + (yb - ya) * r))
     n = len(filled)   # light, centred smoothing: steadies the pan without lagging the ball
     return [tuple(sum(p[k] for p in filled[max(0, i - 1):i + 2]) / len(filled[max(0, i - 1):i + 2])
                   for k in (0, 1)) for i in range(n)]
@@ -361,8 +371,8 @@ def block_means(f, w, h):
 def _block_means_np(f, w, h):
     bh, bw = h // BLOCK, w // BLOCK
     a = np.frombuffer(f, np.uint8, count=w * h).reshape(h, w)[:bh * BLOCK, :bw * BLOCK].astype(np.uint16)
-    rows = sum(a[k::BLOCK] for k in range(BLOCK))         # strided adds: ~10x faster than
-    cells = sum(rows[:, k::BLOCK] for k in range(BLOCK))  # .reshape().sum(axis=...) here
+    rows: Any = sum(a[k::BLOCK] for k in range(BLOCK))    # strided adds: ~10x faster than
+    cells: Any = sum(rows[:, k::BLOCK] for k in range(BLOCK))  # .reshape().sum(axis=...) here
     return (cells // (BLOCK * BLOCK)).astype(np.int32)    # uint16: 16 * 255 fits
 
 
@@ -444,7 +454,7 @@ def find_impact_ordered(frames, w, h, earliest=1):
         # reaches; then pick it up again from a search of the whole frame (only
         # once it may have left its spot: while it rests, that search is wasted)
         b = rest_blob and (empty or away(c) >= 2) and ball_blob(f, w, h, with_size=True)
-        if b and b[2] >= 0.5 * rest_blob[2] and away(b) > away(c) + 6:
+        if b and rest_blob and b[2] >= 0.5 * rest_blob[2] and away(b) > away(c) + 6:
             c = ball_centroid(f, w, h, int(b[0]), int(b[1]))
         dist.append(away(c))
     for t in range(max(1, earliest), len(frames) - 2):
@@ -843,7 +853,7 @@ def display_segments(shot_dir, rs):
         if r1 and rs.enhance:
             curves = tone_curves([f for frames in shown for f in frames], rs)   # one pair: cameras match
             shown = [enhance(frames, w, h, curves, rs=rs) for frames in shown]
-        per_cam = []
+        per_cam, cw, ch = [], w, h
         for cam, raw, frames in zip(s["cams"], raws, shown):
             if on_ball:
                 cw, ch = BALL_CROP
