@@ -2,16 +2,20 @@
 # macOS (Apple Silicon and Intel) and Linux.
 #   - every push / pull request: build + smoke test on each platform
 #   - manual runs: also upload each zip as a workflow artifact, kept for 1 day
-#   - version tags (v1.2.3 or 1.2.3): also published together as one GitHub
-#     Release, with notes from changie (.changes/v1.2.3.md)
+#   - version tags (v1.2.3): once approved, also attested and published together as
+#     one GitHub Release, with notes from changie (.changes/v1.2.3.md)
+# Published releases are immutable, so everything that can fail comes before
+# publishing, and any job can be re-run at any point.
 # Asset names (square_impact-<platform>.zip) are what `square_impact update`
-# looks for: see release_platform() in square_impact/cli.py.
+# looks for: see release_platform() in square_impact/cli.py. homebrew-tap and
+# scoop-bucket fetch new releases themselves and expect these names, checksums.txt
+# and attestations made by this file.
 name: build-exe
 
 on:
   push:
     branches: [main, master]
-    tags: ["v*", "[0-9]*"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -32,11 +36,18 @@ jobs:
           # also runs on newer distributions, not the other way round
           - { os: ubuntu-22.04, platform: linux-x64, tools: linux }
     runs-on: ${{ matrix.os }}
+    outputs:   # each zip's SHA-256; a job can only set its own platform's
+      windows: ${{ matrix.platform == 'windows' && steps.package.outputs.sha256 || '' }}
+      macos-arm64: ${{ matrix.platform == 'macos-arm64' && steps.package.outputs.sha256 || '' }}
+      macos-x64: ${{ matrix.platform == 'macos-x64' && steps.package.outputs.sha256 || '' }}
+      linux-x64: ${{ matrix.platform == 'linux-x64' && steps.package.outputs.sha256 || '' }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -45,7 +56,7 @@ jobs:
       - name: Check tag matches the version in the code
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          version="${GITHUB_REF_NAME#v}"   # the leading v is optional: v1.2.3 == 1.2.3
+          version="${GITHUB_REF_NAME#v}"
           # ask the code itself, so its formatting can't matter (a pattern once read nothing)
           # (no print(): on Windows its \r\n would leave a \r on the end)
           code=$(python -c "import square_impact, sys; sys.stdout.write(square_impact.VERSION)")
@@ -96,9 +107,10 @@ jobs:
           grep -q "^image processing: numpy" version.txt || { echo "::error::the executable isn't using numpy"; exit 1; }
 
       - name: Package
+        id: package
         run: |
           python - <<'EOF'
-          import os, zipfile
+          import hashlib, os, zipfile
           plat = "${{ matrix.platform }}"
           exe = "square_impact.exe" if plat == "windows" else "square_impact"
           files = [(f"dist/{exe}", exe), ("README.md", "README.md"), ("LICENSE", "LICENSE"),
@@ -110,87 +122,97 @@ jobs:
                       info.external_attr = 0o100755 << 16   # executable once unzipped on macOS/Linux
                   with open(src, "rb") as fh:
                       z.writestr(info, fh.read(), zipfile.ZIP_DEFLATED)
-          print(f"square_impact-{plat}.zip")
+          with open(f"square_impact-{plat}.zip", "rb") as fh:
+              sha = hashlib.sha256(fh.read()).hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"sha256={sha}\n")
+          print(sha, f"square_impact-{plat}.zip")
           EOF
 
-      # Only where something uses it: the release jobs (tags) or a person (manual runs).
+      # Only where something uses it: the publish job (tags) or a person (manual runs).
       # Uploading on every push filled the account's Actions storage.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
           name: square_impact-${{ matrix.platform }}
           path: square_impact-${{ matrix.platform }}.zip
-          retention-days: 1
+          if-no-files-found: error
+          # A re-run of this job replaces the file of the earlier attempt.
+          overwrite: true
+          # A release has to be approved within this time. After that, re-run all jobs.
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
 
-  release:
+  publish:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # Needs approval, and only v* tags may use it.
+    environment: release
     permissions:
-      contents: write   # to create the release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Version from the tag
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: square_impact-*
-          merge-multiple: true
-          path: release
-
-      - name: Release
-        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-        with:
-          body_path: .changes/v${{ env.VERSION }}.md
-          files: release/square_impact-*.zip
-          fail_on_unmatched_files: true
-
-  homebrew:
-    # After a release: write the Homebrew formula for it (macOS + Linux zips and
-    # their checksums) and push it to the tap, so `brew upgrade` gets the new
-    # version. Needs a HOMEBREW_TAP_TOKEN secret that can push to the tap repo;
-    # without one the formula is only saved as a workflow artifact.
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+      contents: write
+      # Build provenance attestations (actions/attest-build-provenance).
+      id-token: write
+      attestations: write
     env:
-      TAP: ${{ vars.HOMEBREW_TAP || 'moexx399/homebrew-tap' }}
-      TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+      - name: Check whether the release is already published
+        id: state
+        # Drafts are only visible in the list, not when looking up a tag.
+        run: |
+          releases=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | [.id, .draft, .author.login] | @tsv')
+          published=false
+          while IFS=$'\t' read -r id draft author; do
+            if [ -z "$id" ]; then
+              continue
+            elif [ "$draft" = false ]; then
+              echo "::notice::${GITHUB_REF_NAME} is already published, nothing to do."
+              published=true
+            elif [ "$author" = "github-actions[bot]" ]; then
+              echo "Deleting draft ${id}, left behind by an interrupted run."
+              gh api --method DELETE "repos/${GH_REPO}/releases/${id}"
+            else
+              echo "::error::${author} has a draft release for ${GITHUB_REF_NAME}. Delete it, then re-run this job."
+              exit 1
+            fi
+          done <<< "$releases"
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.state.outputs.published == 'false'
         with:
           pattern: square_impact-*
           merge-multiple: true
-          path: release
-
-      - name: Write the formula
+          path: dist
+      - name: Write checksums.txt and check the files against it
+        if: steps.state.outputs.published == 'false'
+        working-directory: dist
+        env:
+          SHA256: ${{ toJSON(needs.build.outputs) }}   # from the jobs that built the zips
         run: |
-          python3 packaging/homebrew/formula.py --version "${GITHUB_REF_NAME#v}" --tag "$GITHUB_REF_NAME" \
-            --dist release --repo "$GITHUB_REPOSITORY" --out square_impact.rb
-          cat square_impact.rb
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          for platform in linux-x64 macos-arm64 macos-x64 windows; do
+            echo "$(jq -er --arg p "$platform" '.[$p]' <<< "$SHA256")  square_impact-$platform.zip"
+          done > checksums.txt
+          cat checksums.txt
+          sha256sum --check --strict checksums.txt
+          # Every file must be listed, and nothing else.
+          diff <(awk '{print $2}' checksums.txt | sort) <(find . -type f ! -name checksums.txt -printf '%P\n' | sort)
+      # Before publishing, so no release is ever public without its attestation.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.state.outputs.published == 'false'
         with:
-          name: homebrew-formula
-          path: square_impact.rb
-
-      - name: Push to the tap
+          subject-path: |
+            dist/*.zip
+            dist/checksums.txt
+      - name: Publish the release
+        if: steps.state.outputs.published == 'false'
+        # gh uploads the files to a draft and publishes it last. If an upload
+        # fails, it deletes the draft.
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::warning::HOMEBREW_TAP_TOKEN isn't set, so $TAP wasn't updated. The formula is attached to this run as 'homebrew-formula'. See README > Homebrew."
-            exit 0
-          fi
-          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${TAP}.git" tap
-          mkdir -p tap/Formula
-          cp square_impact.rb tap/Formula/square_impact.rb
-          cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/square_impact.rb
-          if git diff --cached --quiet; then echo "formula already up to date"; exit 0; fi
-          git commit -m "square_impact ${GITHUB_REF_NAME#v}"
-          git push
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.changes/${GITHUB_REF_NAME}.md?ref=${GITHUB_SHA}" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/checksums.txt \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md
