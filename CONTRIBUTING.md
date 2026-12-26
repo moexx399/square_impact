@@ -162,9 +162,16 @@ git add -A && git commit -m "X.Y.Z"
 git tag -a vX.Y.Z -m "vX.Y.Z" && git push && git push --tags
 ```
 
-Pushing the tag runs `.github/workflows/build-exe.yml`, which checks the tag
-matches `VERSION`, builds the Windows, macOS and Linux executables, and publishes a
-GitHub Release using `.changes/vX.Y.Z.md` as the notes.
+Tags need the leading `v`. Pushing one runs `.github/workflows/build-exe.yml`, which
+checks the tag matches `VERSION` and builds the Windows, macOS and Linux executables.
+It then waits for approval of the `release` environment (open the run in the Actions
+tab and choose **Review deployments**). Once approved, it attests the files and
+publishes a GitHub Release using `.changes/vX.Y.Z.md` as the notes.
+
+Approve within 7 days: the built files are deleted after that, and the run needs
+**Re-run all jobs**. If a job fails, re-run the failed jobs. That is safe at any point:
+nothing is public until the last step, and a published release is left alone. Published
+releases can't be changed, so fix a bad one with a new version.
 
 While the project is `0.x`, breaking changes bump the minor version. See
 `.changie.yaml`.

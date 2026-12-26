@@ -27,48 +27,35 @@ Each one:
    needs no device, and fails the build unless it reports numpy in use;
 4. packages its zip (executable, README, LICENSE, CHANGELOG, adb license notice).
    Version tags and manual runs also upload it as a workflow artifact, kept for
-   1 day; for a test build of a branch, run `build-exe` by hand from the Actions tab.
+   7 days (tags) or 1 day; for a test build of a branch, run `build-exe` by hand
+   from the Actions tab.
 
-On a version tag (`git tag v0.1.0 && git push --tags`), a final job checks the
-tag matches `VERSION` and publishes all four zips as one GitHub Release. The zip
-names are what `square_impact update` looks for (`release_platform()`).
+On a version tag (`v1.2.3`), the build also checks the tag matches `VERSION`, and
+a final `publish` job waits for approval of the `release` environment. It then
+writes `checksums.txt` from the SHA-256 each build job reported, checks the zips
+against it, attests all five files and publishes them as one GitHub Release. The
+zip names are what `square_impact update` looks for (`release_platform()`).
 
-## Homebrew tap
+The four zips are about 120 MB together. If GitHub says the artifact storage
+quota has been hit, nothing is published: delete old artifacts, wait for GitHub to
+update the usage (it can take hours), then re-run the failed jobs.
 
-After publishing a release, the workflow's `homebrew` job writes the formula
-for it with `packaging/homebrew/formula.py` (the macOS and Linux zips' URLs and
-SHA-256 checksums) and pushes it to the tap repository as
-`Formula/square_impact.rb`, so `brew upgrade` finds the new version. One-time
-setup:
-
-1. Create a public GitHub repository named **`homebrew-tap`** under the same
-   account (`moexx399/homebrew-tap`; Homebrew drops the `homebrew-` prefix, so
-   users type `moexx399/tap`). To use another name, set a repository variable
-   `HOMEBREW_TAP` to `owner/repo`.
-2. Create a fine-grained personal access token with **Contents: read and
-   write** on that repository only.
-3. In this repository, add it as an Actions secret named
-   **`HOMEBREW_TAP_TOKEN`** (Settings → Secrets and variables → Actions).
-
-Until the secret exists, the job still writes the formula and attaches it to
-the run as the `homebrew-formula` artifact, with a warning, and the release
-itself is unaffected. To write one by hand from a release's zips:
+To check that a download was built by this repository's release workflow
+(releases after v0.19.1):
 
 ```bash
-python packaging/homebrew/formula.py --version 1.2.3 --tag 1.2.3 --dist DIR
+gh attestation verify square_impact-windows.zip -R moexx399/square_impact
 ```
 
-## Scoop bucket
+## Homebrew and Scoop
 
-[moexx399/scoop-bucket](https://github.com/moexx399/scoop-bucket) holds the
-Scoop manifest for the Windows zip (`bucket/square_impact.json`). It updates
-itself: its `square_impact update` workflow checks this repository's latest
-release every 4 hours, and on a new one rewrites the manifest's version, URL
-and SHA-256, commits it, and install-tests it with Scoop on Windows (checking
-the version, numpy, and that shots and settings are in `%LOCALAPPDATA%`). Run
-that workflow by hand from the bucket's Actions tab to pick up a release at
-once. Nothing in this repository needs to change for a release.
-
+[homebrew-tap](https://github.com/moexx399/homebrew-tap) and
+[scoop-bucket](https://github.com/moexx399/scoop-bucket) check for new releases
+every few hours, test them and update themselves, so this repository needs no
+token for them. To update them right away, run their update workflow from the
+Actions tab. They expect the current zip names, `checksums.txt`, and attestations
+made by `build-exe.yml`, so renaming any of these means changing them too. The
+formula and the manifest are edited in those repositories.
 
 ## Building locally
 

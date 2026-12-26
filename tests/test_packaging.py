@@ -31,37 +31,6 @@ class Release(unittest.TestCase):
 
 
 class Homebrew(unittest.TestCase):
-    def formula_module(self):
-        import importlib.util
-        path = os.path.join(os.path.dirname(__file__), "..", "packaging", "homebrew", "formula.py")
-        spec = importlib.util.spec_from_file_location("formula", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def test_formula_points_at_this_releases_zips(self):
-        f = self.formula_module()
-        shas = {"macos_arm": "a" * 64, "macos_intel": "b" * 64, "linux_intel": "c" * 64}
-        rb = f.formula("v1.2.3", "v1.2.3", shas)
-        self.assertIn('version "1.2.3"', rb)
-        base = "https://github.com/moexx399/square_impact/releases/download/v1.2.3/"
-        for key, zip_name in f.ZIPS.items():
-            self.assertIn(f'url "{base}{zip_name}"\n      sha256 "{shas[key]}"', rb)
-        self.assertIn('bin.install "square_impact"', rb)
-        body = re.sub(r"<<~EOS\n.*?\n\s*EOS\n", "\n", rb, flags=re.S)   # Ruby outside the heredocs
-        code = [ln.strip() for ln in body.splitlines()]
-        opens = sum(ln.startswith(("class ", "def ", "if ")) or ln.endswith(" do") for ln in code)
-        self.assertEqual(opens, sum(ln == "end" for ln in code))   # every block is closed
-        with self.assertRaises(ValueError):
-            f.formula("1.2.3", "1.2.3", {"macos_arm": "a" * 64})
-
-    def test_formula_zips_are_the_ones_the_pipeline_builds(self):
-        f = self.formula_module()
-        self.assertEqual(set(f.ZIPS.values()),
-                         {"square_impact-macos-arm64.zip", "square_impact-macos-x64.zip",
-                          "square_impact-linux-x64.zip"})
-        self.assertEqual(f.REPO, cli.REPO)
-
     def test_homebrew_install_keeps_data_in_the_user_folder_and_lets_brew_update(self):
         import contextlib
         import io
@@ -126,6 +95,20 @@ class Platforms(unittest.TestCase):
                 names.add(cli.release_platform())
         self.assertEqual(names, {"windows", "macos-arm64", "macos-x64", "linux-x64"})
         self.assertEqual(built, names)
+
+    def test_every_platform_reports_its_own_checksum_to_the_release(self):
+        """checksums.txt is made from the build jobs' outputs; a platform left out
+        of either list would stop the release."""
+        wf = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "build-exe.yml")
+        with open(wf, encoding="utf-8") as fh:
+            text = fh.read()
+        built = set(re.findall(r"platform: ([\w-]+)", text))
+        for name in built:
+            self.assertIn(f"      {name}: ${{{{ matrix.platform == '{name}' && "
+                          "steps.package.outputs.sha256 || '' }}\n", text)
+        listed = re.search(r"for platform in (.*); do", text)
+        self.assertTrue(listed)
+        self.assertEqual(set(listed[1].split()), built)
 
     def test_data_dir_per_platform(self):
         from unittest import mock
