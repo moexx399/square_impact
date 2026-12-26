@@ -191,10 +191,12 @@ git push origin "$version"
 Never tag the commit on the release branch or an older commit.
 
 Tags need the leading `v`. Pushing one runs `.github/workflows/build-exe.yml`, which
-checks the tag matches `VERSION` and builds the Windows, macOS and Linux executables.
-It then waits for approval of the `release` environment (open the run in the Actions
-tab and choose **Review deployments**). Once approved, it attests the files and
-publishes a GitHub Release using `.changes/vX.Y.Z.md` as the notes.
+checks that the tagged commit is on `main` and that the tag matches `VERSION`. If either
+check fails, release a new version, because tags can't be moved or deleted. Otherwise
+it builds the Windows, macOS and Linux executables, then waits for approval of the
+`release` environment (open the run in the Actions tab and choose **Review
+deployments**). Once approved, it attests the files and publishes a GitHub Release
+using `.changes/vX.Y.Z.md` as the notes.
 
 Approve within 7 days: the built files are deleted after that, and the run needs
 **Re-run all jobs**. If a job fails, re-run the failed jobs. That is safe at any point:
