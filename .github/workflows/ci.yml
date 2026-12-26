@@ -60,7 +60,13 @@ jobs:
 
   changelog:
     # Every PR needs a changie fragment (`changie new`), unless labelled skip-changelog.
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+    # Release PRs are exempt: `changie batch` consumes the fragments. Only
+    # branches of this repository count, so a fork can't use the name to skip this.
+    if: >-
+      github.event_name == 'pull_request' &&
+      !(startsWith(github.head_ref, 'release/') &&
+        github.event.pull_request.head.repo.full_name == github.repository) &&
+      !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
