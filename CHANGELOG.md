@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 Entries are managed with [changie](https://changie.dev): add one with
 `changie new` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## v0.19.2 - 2026-12-26
+### Fixed
+* Out-of-range values on the command line are reported instead of used, and a bad --range or sample step gives a usage message instead of a traceback
+* Capture carries on when a camera board is unplugged at a bad moment, a read from the Omni stalls, or a shot can't be saved (it used to stop until restarted)
+* With both boards connected, a replay no longer waits 8 seconds when one of them saw no ball, and two quick shots are no longer merged into one
+* Only capture folders are deleted from shots/: a folder you renamed or added yourself is kept
+* Saving settings over a square_impact.json with a typo keeps a copy as square_impact.json.bak, and saves made at the same time no longer undo each other
+* Pausing and quickly playing again no longer doubles the viewer's playback speed
+* square_impact shot --no-view no longer exits before impact.png and the contact sheets are written
+### Security
+* square_impact update refuses a download it can't check against a published SHA-256, and the Pureplay pairing token is readable only by you on macOS and Linux
+* Pureplay mode checks the hole and stroke numbers it gets from Pureplay, and shots are only ever saved in the shots folder
+* Releases include checksums.txt, and every file has a GitHub build provenance attestation, which `gh attestation verify` can check
+
 ## v0.19.1 - 2026-12-12
 ### Fixed
 * Scoop installs now keep shots and settings in %LOCALAPPDATA%\square_impact as intended (0.19.0 didn't recognise current Scoop versions, so they stayed in the app folder and would not carry over to the next version)

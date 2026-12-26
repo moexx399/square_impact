@@ -1,3 +1,0 @@
-kind: Security
-body: 'Releases include checksums.txt, and every file has a GitHub build provenance attestation, which `gh attestation verify` can check'
-time: 2026-12-26T10:30:00.000000-06:00
