@@ -155,12 +155,40 @@ settings table, and that every command and option is documented.
 The version lives in `square_impact/__init__.py` (`VERSION`) and `pyproject.toml`.
 changie updates both.
 
+`main` only takes pull requests with green CI, so a release starts as one. From
+an up-to-date `main`:
+
 ```bash
-changie batch auto      # collects .changes/unreleased into .changes/vX.Y.Z.md, bumps VERSION
-changie merge           # regenerates CHANGELOG.md
-git add -A && git commit -m "X.Y.Z"
-git tag -a vX.Y.Z -m "vX.Y.Z" && git push && git push --tags
+git switch main && git pull --ff-only
+version=$(changie next auto)   # or: version=v1.2.3
+git switch -c "release/$version"
+changie batch "$version"   # collects .changes/unreleased into .changes/vX.Y.Z.md, bumps VERSION
+changie merge              # regenerates CHANGELOG.md
+git add .changes CHANGELOG.md square_impact/__init__.py pyproject.toml
+git commit -m "Release $version"
+git push -u origin "release/$version"
+gh pr create --base main --fill
 ```
+
+The `release/` branch name exempts the PR from the changelog check. Wait for CI,
+then merge the PR, before any other PR: changes merged in between would be
+released without being in the notes. Then find the merge commit on `main`:
+
+```bash
+version=v1.2.3   # the version you just merged
+commit=$(gh pr view "release/$version" --json mergeCommit --jq .mergeCommit.oid)
+git fetch origin main
+gh run list --commit "$commit"
+```
+
+Once CI is green on that commit, tag it and push only the tag:
+
+```bash
+git tag -a "$version" -m "$version" "$commit"
+git push origin "$version"
+```
+
+Never tag the commit on the release branch or an older commit.
 
 Tags need the leading `v`. Pushing one runs `.github/workflows/build-exe.yml`, which
 checks the tag matches `VERSION` and builds the Windows, macOS and Linux executables.

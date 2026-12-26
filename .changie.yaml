@@ -1,6 +1,6 @@
 ﻿# Changelog management: https://changie.dev
 # Every user-visible change adds a fragment:  changie new
-# Releasing:  changie batch auto && changie merge   (see CONTRIBUTING.md)
+# Releasing:  on a release/vX.Y.Z branch, through a PR   (see CONTRIBUTING.md)
 changesDir: .changes
 unreleasedDir: unreleased
 headerPath: header.tpl.md
