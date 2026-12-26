@@ -29,6 +29,31 @@ class Files(unittest.TestCase):
         shots.prune_captures(keep=5)
         self.assertEqual(sorted(os.listdir(self.tmp)), names[-5:])
 
+    def test_refuses_to_save_outside_the_shots_folder(self):
+        inner = os.path.join(self.tmp, "shots")
+        os.makedirs(inner)
+        shots.SHOTS_DIR = inner
+        seg = {"cams": [0], "w": 2, "h": 1, "idxs": [0], "frames": {0: [b"\0\0"]}}
+        for board in ("..", "../x", "a/b", "a\\b", "..\\..\\x", "C:\\x", "C:x", "r1:x",
+                      "r1\n", "r1\0", "r1.", "r1 "):
+            with self.subTest(board=board):
+                with self.assertRaises(ValueError):
+                    shots.save_shot([{**seg, "board": board}])
+                self.assertEqual((os.listdir(self.tmp), os.listdir(inner)), (["shots"], []))
+        with self.assertRaises(ValueError):   # a file name counts too, and leaves no half-saved folder
+            shots.save_shot([{**seg, "board": "r1", "cams": ["../x"], "frames": {"../x": [b"\0\0"]}}])
+        self.assertEqual((os.listdir(self.tmp), os.listdir(inner)), (["shots"], []))
+
+    def test_path_inside_takes_one_plain_name(self):
+        for good in ("20261225_120000_shot_r1+r2_H7S2_Joe", "20261225_120000_shot_r1_H7S2_Joe-Bob_2",
+                     "20261225_120000_shot_r2", "r1_cam0_005.pgm", "console", "COM10"):
+            self.assertEqual(shots.path_inside(self.tmp, good), os.path.join(self.tmp, good))
+        for bad in ("", ".", "..", "/", "/x", "../x", "a/b", "a\\b", "\\\\host\\x", "C:", "C:x", "x:y",
+                    "x.", "x ", "x\n", "NUL", "nul", "con.txt", "Aux.pgm", "PRN", "COM1",
+                    "lpt9.a.b", "COM\u00b9", "CONIN$"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                shots.path_inside(self.tmp, bad)
+
     def test_save_load_display_payload(self):
         """A two-board shot saves, reloads, and plays as r1 (trimmed, cropped,
         both cams stacked) then r2 (whole frame)."""

@@ -14,6 +14,22 @@ from .common import USER_DIR
 SHOTS_DIR = os.path.join(USER_DIR, "shots")
 KEEP_CAPTURES = 5   # set from settings: keep_captures
 CAPTURE_NAME = re.compile(r"\d{8}_\d{6}_")   # how every capture folder's name starts
+# A file or folder name with no separator, drive or end dot, and Windows' reserved names
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_+-](?:[A-Za-z0-9_+.-]*[A-Za-z0-9_+-])?")
+WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.IGNORECASE)
+
+
+def path_inside(folder, name):
+    """folder/name, for a name that can only be something directly in folder,
+    whichever system it's on. Raises ValueError for any other name."""
+    if not PLAIN_NAME.fullmatch(name) or WINDOWS_DEVICE.fullmatch(name):
+        raise ValueError(f"not a plain file name: {name!r}")
+    return os.path.join(folder, name)
+
+
+def small_number(v):
+    """v if it's a hole or stroke number (a whole number, 1 to 999), else None."""
+    return v if type(v) is int and 1 <= v <= 999 else None   # type(): True is an int too
 
 
 def save_shot(segments, info="", pureplay=None):
@@ -21,19 +37,18 @@ def save_shot(segments, info="", pureplay=None):
     `pureplay`: the matching Pureplay shot (see PureplayClient), kept in
     meta.json and named in the folder (e.g. ..._shot_r1+r2_H7S2_Joe)."""
     boards = [s["board"] for s in segments]
-    out_dir = os.path.join(SHOTS_DIR, time.strftime("%Y%m%d_%H%M%S") + "_shot_" + "+".join(boards)
-                           + pureplay_tag(pureplay))
+    out_dir = path_inside(SHOTS_DIR, time.strftime("%Y%m%d_%H%M%S") + "_shot_" + "+".join(boards)
+                          + pureplay_tag(pureplay))
     base, k = out_dir, 1
     while os.path.exists(out_dir):
         k += 1
         out_dir = f"{base}_{k}"
+    files = [(path_inside(out_dir, f"{s['board']}_cam{cam}_{b:03d}.pgm"), s["w"], s["h"], f)
+             for s in segments for cam in s["cams"] for b, f in zip(s["idxs"], s["frames"][cam])]
     os.makedirs(out_dir)
-    metas = []
-    for s in segments:
-        for cam in s["cams"]:
-            for b, f in zip(s["idxs"], s["frames"][cam]):
-                write_pgm(os.path.join(out_dir, f"{s['board']}_cam{cam}_{b:03d}.pgm"), s["w"], s["h"], f)
-        metas.append({k: v for k, v in s.items() if k != "frames"})
+    for file in files:
+        write_pgm(*file)
+    metas = [{k: v for k, v in s.items() if k != "frames"} for s in segments]
     meta = {"shot": True, "boards": boards, "segments": metas, "sqocam": info}
     if pureplay:
         meta["pureplay"] = pureplay
@@ -97,8 +112,9 @@ def pureplay_tag(pp):
     """Shot folder suffix from a Pureplay record, e.g. _H7S2_Joe."""
     if not pp:
         return ""
-    tag = f"_H{pp['hole']}S{pp['stroke']}" if pp.get("hole") and pp.get("stroke") else ""
-    name = re.sub(r"[^A-Za-z0-9-]+", "", pp.get("player") or "")[:20]
+    hole, stroke, player = small_number(pp.get("hole")), small_number(pp.get("stroke")), pp.get("player")
+    tag = f"_H{hole}S{stroke}" if hole and stroke else ""
+    name = re.sub(r"[^A-Za-z0-9-]+", "", player)[:20] if isinstance(player, str) else ""
     return tag + (f"_{name}" if name else "")
 
 

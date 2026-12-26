@@ -114,6 +114,11 @@ SNAPSHOT = {"session": {"apiVersion": 1, "matchActive": True}, "hole": {"number"
             "shot": None, "readiness": {}, "lie": None, "ruling": None}
 
 
+# What a hole or stroke must never be taken from
+BAD_NUMBERS = ("..", "../x", "a/b", "a\\b", "..\\x", "C:", "C:\\x", "NUL", "7", "", 10**30, 1000, 0, -1,
+               7.0, 7.5, float("nan"), float("inf"), True, False, None, [7], {"n": 7})
+
+
 class WebSocketFrames(unittest.TestCase):
     def test_round_trip_every_length_encoding(self):
         for n in (0, 5, 125, 126, 1000, 65535, 70000):
@@ -156,6 +161,16 @@ class PureplayFormatting(unittest.TestCase):
     def test_folder_tag_is_filename_safe(self):
         self.assertEqual(shots.pureplay_tag(self.REC), "_H7S2_JoeBloggs")
         self.assertEqual(shots.pureplay_tag(None), "")
+        self.assertEqual(shots.pureplay_tag({"hole": 999, "stroke": 1}), "_H999S1")
+
+    def test_folder_tag_leaves_out_bad_values(self):
+        for bad in BAD_NUMBERS:
+            with self.subTest(bad=bad):
+                self.assertEqual(shots.pureplay_tag({**self.REC, "hole": bad}), "_JoeBloggs")
+                self.assertEqual(shots.pureplay_tag({**self.REC, "stroke": bad}), "_JoeBloggs")
+        for bad in (5, True, ["Joe"], {"name": "Joe"}, "..", "/\\:"):
+            with self.subTest(player=bad):
+                self.assertEqual(shots.pureplay_tag({**self.REC, "player": bad}), "_H7S2")
 
     def test_ball_speed_from_sqocam_text(self):
         self.assertEqual(pureplay.sqocam_ball_speed("sqocam: ball speed 61.2 m/s, launch 18 deg"), 61.2)
@@ -185,6 +200,39 @@ class PureplayMatching(unittest.TestCase):
     def test_matched_record_has_no_bookkeeping(self):
         c = self.client({"shotId": "a", "launchedAt": 100.0})
         self.assertNotIn("claimed", c.match(100.0, wait=0))
+
+    def test_hole_and_stroke_are_small_whole_numbers(self):
+        def shot(via, hole, stroke):
+            """The matched record of a shot whose numbers came by event or by snapshot."""
+            c = self.client()
+            numbers = {"shotId": "s", "holeNumber": hole, "strokeNumber": stroke}
+            if via == "event":
+                c._event(None, "shot.initialized", numbers)
+            elif via == "snapshot":
+                c._event(None, "state.snapshot", {"shot": numbers})
+            else:   # the hole being played, for a shot that didn't say
+                c._event(None, "state.snapshot", {"hole": {"number": hole}})
+                c._event(None, "shot.initialized", {"shotId": "s", "strokeNumber": stroke})
+            c._event(None, "shot.launched", {"shotId": "s"})
+            return c.match(time.time(), wait=0)
+
+        for via in ("event", "snapshot", "hole"):
+            for good in (1, 18, 999):
+                rec = shot(via, good, good)
+                self.assertEqual((rec["hole"], rec["stroke"]), (good, good), via)
+            for bad in BAD_NUMBERS:
+                with self.subTest(via=via, bad=bad):
+                    self.assertIsNone(shot(via, bad, 2)["hole"])
+                    self.assertEqual(shot(via, bad, 2)["stroke"], 2)
+                    self.assertIsNone(shot(via, 7, bad)["stroke"])
+                    self.assertEqual(shot(via, 7, bad)["hole"], 7)
+
+    def test_player_name_must_be_text(self):
+        for bad in (5, ["Joe"], {"name": "Joe"}):
+            c = self.client()
+            c._event(None, "state.snapshot", {"players": [{"playerId": 1, "name": bad}]})
+            c._event(None, "shot.launched", {"shotId": "s", "playerId": 1})
+            self.assertNotIn("player", c.match(time.time(), wait=0))
 
 
 class PureplayClientSession(unittest.TestCase):
@@ -372,6 +420,53 @@ class PureplayShots(unittest.TestCase):
         self.assertEqual(bound, [("s1", "dir")])
         shot = [m for m in emitted if m[0] == "shot"][0]
         self.assertIn("Pureplay: Joe · Hole 7 · Shot 2 · 7 Iron", shot[2])
+
+    def test_shot_with_bad_numbers_is_saved_in_the_shots_folder(self):
+        """From the server's messages to the folder on disk, with only the Omni faked."""
+        from unittest import mock
+
+        def script(c):
+            c.hello()
+            c.pair_ok()
+            c.event("state.snapshot", {**SNAPSHOT, "hole": {"number": "1/2"}})
+            c.event("shot.initialized", {"shotId": "s1", "playerId": 1, "holeNumber": "1/2",
+                                         "strokeNumber": 2, "club": "Iron7", "clubId": "c7"})
+            c.event("shot.launched", {"shotId": "s1", "playerId": 1, "ballSpeedMs": 61.2})
+            server.done.wait(10)
+
+        def fake_loop(lay, cams, pad, q, stop_ev):
+            seg = {"board": "r1", "cams": [1], "w": 2, "h": 1, "idxs": [0], "impact": 0,
+                   "frames": {1: [b"\0\0"]}}
+            q.put(("segment", "r1", seg, "ok", [], time.time()))
+            stop_ev.wait()
+
+        server, emitted, stop = FakePureplay(script), [], threading.Event()
+        client = pureplay.PureplayClient("127.0.0.1", server.port, os.path.join(self.tmp, "token.json"),
+                                         log=lambda t: None).start()
+        shots.SHOTS_DIR = os.path.join(self.tmp, "shots")
+        try:
+            self.assertTrue(wait_for(lambda: client.connected))
+            with mock.patch.object(capture, "connected_boards", return_value={"r1": "r1"}), \
+                    mock.patch.object(capture, "device_layout",
+                                      side_effect=lambda s: {"board": s, "serial": s}), \
+                    mock.patch.object(capture, "board_loop", fake_loop), \
+                    mock.patch.object(capture, "write_impact_snapshot"), \
+                    mock.patch.object(capture, "write_sheets"):
+                capture.shot_manager([1], 30, lambda *m: emitted.append(m), stop, once=True, pureplay=client)
+        finally:
+            stop.set()
+            client.close()
+            server.close()
+        self.assertEqual(server.errors, [])
+        (name,) = os.listdir(shots.SHOTS_DIR)
+        self.assertRegex(name, r"^\d{8}_\d{6}_shot_r1_Joe$")
+        saved = os.path.join(shots.SHOTS_DIR, name)
+        self.assertEqual(sorted(os.listdir(saved)), ["meta.json", "r1_cam1_000.pgm"])
+        meta = shots.shot_meta(saved)["pureplay"]
+        self.assertEqual((meta["shotId"], meta["hole"], meta["stroke"]), ("s1", None, 2))
+        shot = [m for m in emitted if m[0] == "shot"][0]
+        self.assertEqual(shot[1], saved)
+        self.assertIn("Pureplay: Joe · Shot 2 · Joe's 7", shot[2])
 
     def test_overlay_pushes_the_result(self):
         import urllib.request

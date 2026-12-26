@@ -12,7 +12,7 @@ import traceback
 
 from . import VERSION
 from .common import data_dir, paint
-from .shots import update_shot_meta
+from .shots import small_number, update_shot_meta
 
 
 # Pureplay (a golf simulator) publishes the round it's playing over its
@@ -518,16 +518,16 @@ class PureplayClient:
         cur = st.get("shot") or {}
         if cur.get("shotId") == rec["shotId"]:
             rec.setdefault("playerId", cur.get("playerId"))
-            rec.setdefault("hole", cur.get("holeNumber"))
-            rec.setdefault("stroke", cur.get("strokeNumber"))
+            rec.setdefault("hole", small_number(cur.get("holeNumber")))
+            rec.setdefault("stroke", small_number(cur.get("strokeNumber")))
         pid = rec.get("playerId")
         p = self._player(pid)
-        if p.get("name") and not rec.get("player"):
+        if p.get("name") and isinstance(p["name"], str) and not rec.get("player"):
             rec["player"] = p["name"]
         if not rec.get("club") and p.get("club"):
             rec["club"], rec["clubId"] = p["club"], p.get("clubId")
         if not rec.get("hole") and st.get("hole"):
-            rec["hole"] = st["hole"].get("number")
+            rec["hole"] = small_number(st["hole"].get("number"))
         if rec.get("clubId") and not rec.get("clubName"):
             rec["clubName"] = self._club_name(pid, rec["clubId"])
 
@@ -541,8 +541,8 @@ class PureplayClient:
                     self._fill(self._record(cur["shotId"]))
             elif name == "shot.initialized" and d.get("shotId"):
                 rec = self._record(d["shotId"])
-                rec.update({"playerId": d.get("playerId"), "hole": d.get("holeNumber"),
-                            "stroke": d.get("strokeNumber"), "club": d.get("club"),
+                rec.update({"playerId": d.get("playerId"), "hole": small_number(d.get("holeNumber")),
+                            "stroke": small_number(d.get("strokeNumber")), "club": d.get("club"),
                             "clubId": d.get("clubId"), "matchId": d.get("matchId")})
                 if d.get("replacesShotId"):
                     rec["replaces"] = d["replacesShotId"]
